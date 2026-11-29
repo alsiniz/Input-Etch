@@ -2,18 +2,22 @@ use crate::state::Visual;
 use axum::{
     Router,
     extract::{
-        ConnectInfo, State, WebSocketUpgrade,
+        State, WebSocketUpgrade,
         ws::{CloseFrame, Message, WebSocket},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use serde::Serialize;
 use std::{
-    future::IntoFuture,
     io,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{Ipv4Addr, TcpListener},
     sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -90,14 +94,16 @@ impl Server {
             .route("/overlay.css", get(stylesheet))
             .route("/live", get(upgrade))
             .with_state(endpoint);
-        let worker = thread::Builder::new().name("inputetch-obs".into()).spawn(move || {
-            runtime.block_on(async {
-                tokio::select! {
-                    _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).into_future() => {},
-                    _ = shutdown => {},
-                }
-            });
-        })?;
+        let worker = thread::Builder::new()
+            .name("inputetch-obs".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = serve_http(listener, router) => {},
+                        _ = shutdown => {},
+                    }
+                });
+            })?;
         Ok(Self {
             frames,
             stop: Some(stop),
@@ -118,6 +124,39 @@ impl Drop for Server {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+async fn serve_http(listener: tokio::net::TcpListener, router: Router) {
+    // Upgraded sockets are limited separately and release their HTTP slot.
+    let permits = Arc::new(Semaphore::new(16));
+    loop {
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return;
+        };
+        let (stream, peer) = match listener.accept().await {
+            Ok(connection) => connection,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        if !peer.ip().is_loopback() {
+            continue;
+        }
+        let _ = stream.set_nodelay(true);
+        let service = TowerToHyperService::new(router.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(SEND_TIMEOUT)
+                .keep_alive(false)
+                .max_buf_size(16 * 1024)
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+        });
     }
 }
 
@@ -177,11 +216,10 @@ async fn stylesheet(State(endpoint): State<Endpoint>, headers: HeaderMap) -> Res
 
 async fn upgrade(
     State(endpoint): State<Endpoint>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if !peer.ip().is_loopback() || !valid(&endpoint, &headers, true) {
+    if !valid(&endpoint, &headers, true) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = endpoint.clients.clone().try_acquire_owned() else {

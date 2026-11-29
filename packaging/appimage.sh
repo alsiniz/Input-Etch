@@ -11,7 +11,9 @@ app_id=io.github.alsiniz.InputEtch
 app_version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
 appimage="InputEtch-$app_version-x86_64.AppImage"
 qt_plugins=$(pkg-config --variable=libdir Qt6Core)/qt6/plugins
-: "${SOURCE_DATE_EPOCH:=$(git log -1 --format=%ct)}"
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+    SOURCE_DATE_EPOCH=$(git -c safe.directory="$root" log -1 --format=%ct)
+fi
 export SOURCE_DATE_EPOCH
 
 if [[ $(uname -m) != x86_64 ]] || [[ ! -x target/release/inputetch ]]; then
@@ -100,7 +102,7 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --runtime-file "$runtime" \
     --mksquashfs-opt -processors --mksquashfs-opt 2 "$deploy" "$dist/$appimage"
 
 # Source as checked out, including tracked build scripts, notices and Cargo.lock.
-git archive --format=tar --prefix="InputEtch-$app_version/" HEAD |
+git -c safe.directory="$root" archive --format=tar --prefix="InputEtch-$app_version/" HEAD |
     gzip -n > "$dist/InputEtch-$app_version-source.tar.gz"
 (
     cd "$dist"

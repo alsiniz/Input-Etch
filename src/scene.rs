@@ -75,8 +75,9 @@ impl Scene {
                 db.with_face_data(id, |bytes, index| {
                     Self::build(
                         c,
-                        rustybuzz::Face::from_slice(bytes, index).filter(|face| {
-                            use rustybuzz::ttf_parser::Permissions;
+                        LabelFont::new(bytes, index).filter(|font| {
+                            use ttf_parser::Permissions;
+                            let face = &font.outline;
                             matches!(
                                 face.permissions(),
                                 Some(Permissions::Installable | Permissions::Editable)
@@ -89,8 +90,10 @@ impl Scene {
             .unwrap_or_else(|| Self::build(c, None))
     }
 
-    fn build(c: &Config, face: Option<rustybuzz::Face<'_>>) -> Self {
-        let fallback = rustybuzz::Face::from_slice(FALLBACK, 0);
+    fn build(c: &Config, face: Option<LabelFont<'_>>) -> Self {
+        let fallback_font = LabelFont::new(FALLBACK, 0);
+        let face = face.as_ref().map(LabelFont::shaper);
+        let fallback = fallback_font.as_ref().map(LabelFont::shaper);
         let size = f32::from(c.key_size);
         let gap = f32::from(c.key_spacing);
         let step = size + gap;
@@ -142,8 +145,9 @@ impl Scene {
                     .get(&code)
                     .cloned()
                     .unwrap_or_else(|| keys::label(code));
-                let glyph =
-                    |face: &rustybuzz::Face, s| glyphs(face, s, rect, f32::from(c.font_size));
+                let glyph = |(face, shaper): &PreparedFont<'_>, s| {
+                    glyphs(face, shaper, s, rect, f32::from(c.font_size))
+                };
                 let path = face
                     .as_ref()
                     .and_then(|f| glyph(f, &label))
@@ -378,11 +382,37 @@ fn keycap(rect: keys::Position, path: &str, colors: [&str; 3], c: &Config) -> St
     )
 }
 
-fn glyphs(face: &rustybuzz::Face, text: &str, rect: keys::Position, size: f32) -> Option<String> {
-    let mut text_buf = rustybuzz::UnicodeBuffer::new();
-    text_buf.push_str(text);
-    text_buf.guess_segment_properties();
-    let glyphs = rustybuzz::shape(face, &[], text_buf);
+struct LabelFont<'a> {
+    outline: ttf_parser::Face<'a>,
+    font: harfrust::Font,
+}
+
+type PreparedFont<'a> = (&'a ttf_parser::Face<'a>, harfrust::ShaperFont<'a, 'a>);
+
+impl<'a> LabelFont<'a> {
+    fn new(bytes: &'a [u8], index: u32) -> Option<Self> {
+        Some(Self {
+            outline: ttf_parser::Face::parse(bytes, index).ok()?,
+            font: harfrust::Font::new(bytes.to_vec(), index).ok()?,
+        })
+    }
+
+    fn shaper(&self) -> PreparedFont<'_> {
+        (&self.outline, harfrust::ShaperFont::new(&self.font))
+    }
+}
+
+fn glyphs(
+    face: &ttf_parser::Face<'_>,
+    shaper: &harfrust::ShaperFont<'_, '_>,
+    text: &str,
+    rect: keys::Position,
+    size: f32,
+) -> Option<String> {
+    let mut glyphs = harfrust::Buffer::new();
+    glyphs.push_str(text);
+    glyphs.guess_segment_properties();
+    harfrust::shape(shaper, &mut glyphs, harfrust::ShapeOptions::default()).ok()?;
     if glyphs.glyph_infos().iter().any(|g| g.glyph_id == 0) {
         return None;
     }
@@ -392,7 +422,7 @@ fn glyphs(face: &rustybuzz::Face, text: &str, rect: keys::Position, size: f32) -
         .map(|p| p.x_advance as f32)
         .sum::<f32>()
         .abs();
-    let scale = (size / face.units_per_em() as f32).min((rect.w - 8.).max(1.) / width.max(1.));
+    let scale = (size / f32::from(face.units_per_em())).min((rect.w - 8.).max(1.) / width.max(1.));
     let mut path = GlyphPath {
         value: String::new(),
         scale,
@@ -405,7 +435,7 @@ fn glyphs(face: &rustybuzz::Face, text: &str, rect: keys::Position, size: f32) -
         path.x += dx;
         path.y -= dy;
         face.outline_glyph(
-            rustybuzz::ttf_parser::GlyphId(glyph.glyph_id as u16),
+            ttf_parser::GlyphId(u16::try_from(glyph.glyph_id).ok()?),
             &mut path,
         );
         path.x += pos.x_advance as f32 * scale - dx;
@@ -429,7 +459,7 @@ impl GlyphPath {
         );
     }
 }
-impl rustybuzz::ttf_parser::OutlineBuilder for GlyphPath {
+impl ttf_parser::OutlineBuilder for GlyphPath {
     fn move_to(&mut self, x: f32, y: f32) {
         self.value.push('M');
         self.point(x, y);
