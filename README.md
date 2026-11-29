@@ -6,15 +6,21 @@ A lightweight, vector-based keyboard and mouse input visualizer for Linux, built
 Run the x86_64 AppImage as your regular desktop user. If the host cannot mount AppImages with FUSE, use the extraction mode.
 
 ```sh
-chmod +x InputEtch-0.1.1-x86_64.AppImage
-./InputEtch-0.1.1-x86_64.AppImage
-APPIMAGE_EXTRACT_AND_RUN=1 ./InputEtch-0.1.1-x86_64.AppImage
+chmod +x InputEtch-0.2.0-x86_64.AppImage
+./InputEtch-0.2.0-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./InputEtch-0.2.0-x86_64.AppImage
 ```
 
 1. Open **Capture** and select your keyboard and mouse. The preview works with capture paused. Click the preview and press a selected key, or use the mouse preview buttons.
 2. Use **Keyboard** and **Appearance** to select controls, choose a layout, and adjust the overlay. The default selection is WASD, left Shift and Space.
 3. Choose the desktop overlay, OBS Browser Source, or both in **Outputs**. Adjust the desktop monitor, corner and offsets there.
 4. Click **Start capture** when you are ready. Click **Pause capture** before typing secrets. Every launch begins paused, and a detected lock, suspend or inactive session requires an explicit Start to resume.
+
+### Keyboard layout
+
+**Compact** packs the selected keys into rows. **Physical positions** keeps the ANSI or ISO board layout. Both use proportional keycaps, including 2.25U for ANSI Left Shift and 6.25U for Space. ISO uses a 1.25U Left Shift and a stepped Enter. To resize a key, select it from the keyboard list or the grid and change its width in 0.25U steps. **Reset width** restores the selected board’s size. [QMK layout reference](https://docs.qmk.fm/reference_info_json) · [QMK Keychron Q6 ANSI](https://github.com/qmk/qmk_firmware/blob/master/keyboards/keychron/q6/ansi/keyboard.json) · [Keyboard Layout Editor ISO geometry](https://github.com/ijprest/keyboard-layout-editor/blob/master/keys.json)
+
+Select **Custom grid** to move the visible keys. Drag a key close to another key to snap along its edges. Leave 1U to 4U empty between keys by dragging near a gap of that size. Farther away, the key snaps to the 1U grid. Overlapping drops leave the key in its previous slot. **Key spacing** in Appearance adds visual separation, including between keys whose slots touch. The custom editor and both outputs use the same layout.
 
 ### OBS Browser Source
 

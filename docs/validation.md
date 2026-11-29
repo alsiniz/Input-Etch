@@ -8,7 +8,7 @@ Primary target is x86_64 Bazzite 45, KDE Plasma 6.8.3, KDE Frameworks 6.32.0, Qt
 | Native Qt | Appearance follows the active Plasma light/dark palette and chosen widget style. Check a nondefault system font and a fractional display scale. |
 | Start and Pause | Select only the intended keyboard and mouse. Start, hold a selected key, and pause while held. Both outputs clear promptly. Test logout/switch, lock/unlock and suspend/resume. Start is required after returning. |
 | Keys | Test WASD chords, modifiers, function keys, navigation and numpad. Unselected controls remain absent. Hold a key beyond its fade time, release, and press again during the fade. Try the US ANSI and ISO diagrams. |
-| Mouse | In each design, check left, right, wheel press, up, down, M4 and M5. Try a high-resolution wheel and side-button remapping if needed. |
+| Mouse | Check left, right, wheel press, up, down, M4 and M5. Try a high-resolution wheel and side-button remapping if needed. |
 | Desktop | Move the overlay between monitors and corners. Click a window through it and continue typing in that window. Try 100%, 125%, 150% and 200% scaling, including mixed scale. Disconnect/reconnect a display and a selected input device. |
 | OBS | Add the copied URL as a Browser Source in native OBS and official Flatpak OBS. Set supplied dimensions. Check transparent edges at source rasters appropriate for 720p, 1080p, 1440p and 4K scenes. Close and reopen the source, disable just the desktop overlay, and rotate the OBS token. |
 | FPS | Change Desktop and OBS rates independently between 30, 60, 1 and 144 with both outputs enabled. Short taps remain visible and timing follows elapsed milliseconds. Check that fades finish and presentation stops after settling. |
@@ -18,7 +18,7 @@ Additional target sessions are a wlroots compositor, composited X11, and GNOME W
 
 ## Synthetic soak
 
-On a test session with a supported compositor, the ignored release test runs one hour by default. It drives the state engine with synthetic keys and wheel events, changes FPS and mouse style, toggles outputs, and reconnects authenticated clients. It reports RSS, thread and descriptor counts every 30 seconds. Timing is loop processing time.
+On a test session with a supported compositor, the ignored release test runs one hour by default. It drives the state engine with synthetic keys and wheel events, changes FPS and mouse scale, toggles outputs, and reconnects authenticated clients. It reports RSS, thread and descriptor counts every 30 seconds. Timing is loop processing time.
 
 ```sh
 cargo test --locked --release app::soak::synthetic_soak -- --ignored --nocapture
@@ -64,3 +64,17 @@ The cadence counters measure app output. Physical event-to-visible latency, actu
 The user ended the initial synthetic soak after about 17 minutes to move to the next build. The last sample recorded 2,625 OBS reconnects, 4 threads and 15 file descriptors. After warm-up the test process used 15,560–17,092 kB RSS. The full one-hour run remains pending.
 
 The Chromium raster check also covered 1280 × 720, 1920 × 1080, 2560 × 1440 and 3840 × 2160 viewports with transparent edges.
+
+## Keyboard and scaling regression checks
+
+The 0.2.0 UI matrix runs the Qt settings under Xvfb. It opens all settings tabs and checks that the physical keyboard’s legends fit and the window stays within the screen. The same test runs against the packaged AppImage in CI.
+
+| Screen | Scale | Qt font | Qt style | Keyboard |
+| --- | ---: | --- | --- | --- |
+| 1920 × 1080 | 100% | DejaVu Sans 10 pt | Fusion | ANSI |
+| 1600 × 900 | 125% | DejaVu Serif 13 pt | Windows | ISO |
+| 1920 × 1080 | 150% | DejaVu Sans Mono 12 pt | Fusion | ANSI |
+| 3840 × 2160 | 175% | DejaVu Serif 16 pt | Windows | ISO |
+| 1280 × 720 | 200% | DejaVu Sans 14 pt | Fusion | ISO |
+
+Run the matrix with `tests/ui_matrix.sh target/release/inputetch`. Rust tests also exercise the standard widths, a legacy preferences file, the ISO notch and physical layout, a 0.25U cap at large font and spacing settings, edge snapping, whole-unit gaps, and both SVG and native raster sizing.

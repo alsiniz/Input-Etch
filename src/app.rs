@@ -1,7 +1,7 @@
 use crate::{
     config::{self, Config},
     input::{self, Capture, InputDevice, Update, Wake},
-    keys, obs,
+    keys, layout, obs,
     overlay::Overlay,
     scene::{self, Raster, Scene},
     state::{Presenter, State, Visual, millis_ceil},
@@ -154,6 +154,7 @@ impl App {
             "devices": self.devices,
             "session": self.session,
             "keyboard_catalog": keys::catalog(self.config.key_layout == 1),
+            "keyboard_layout": if self.config.custom_layout { layout::keys(&self.config) } else { Vec::new() },
         });
         self.ui_buffer = CString::new(data.to_string()).unwrap_or_default();
         self.ui_buffer.as_ptr()
@@ -319,6 +320,29 @@ impl App {
                     .rotate_token()
                     .map(|()| updated)
                     .map_err(|err| err.to_string())
+            }
+            "layout_mode" => {
+                let mut updated = self.config.clone();
+                match value.as_u64() {
+                    Some(mode @ 0..=2) => {
+                        if mode == 2 && updated.key_positions.is_empty() {
+                            updated.key_positions = layout::positions(&self.config);
+                        }
+                        updated.custom_layout = mode == 2;
+                        if mode != 2 {
+                            updated.physical = mode == 1;
+                        }
+                        Ok(updated)
+                    }
+                    _ => Err("Invalid keyboard layout mode".into()),
+                }
+            }
+            "reset_layout" => {
+                let mut updated = self.config.clone();
+                updated.custom_layout = false;
+                updated.key_positions = layout::positions(&updated);
+                updated.custom_layout = self.config.custom_layout;
+                Ok(updated)
             }
             "reset" => Ok(Config {
                 token: self.config.token.clone(),
@@ -744,6 +768,29 @@ extern "C" fn inputetch_set(app: *mut App, key: *const c_char, value: *const c_c
         }
     });
 }
+#[repr(C)]
+pub struct SnapPoint {
+    x: i32,
+    y: i32,
+    valid: bool,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn inputetch_snap(app: *mut App, key: u16, x: f32, y: f32) -> SnapPoint {
+    let empty = || SnapPoint {
+        x: 0,
+        y: 0,
+        valid: false,
+    };
+    app_call(app, empty(), |app| {
+        layout::snap(&layout::keys(&app.config), key, x, y).map_or_else(empty, |point| SnapPoint {
+            x: i32::from(point.x),
+            y: i32::from(point.y),
+            valid: true,
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn inputetch_session(app: *mut App, session: u8) {
     app_call(app, (), |a| a.session(session));

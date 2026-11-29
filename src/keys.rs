@@ -10,17 +10,17 @@ const ROWS: &[&[(u16, f32)]] = &[
         (60, 1.),
         (61, 1.),
         (62, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (63, 1.),
         (64, 1.),
         (65, 1.),
         (66, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (67, 1.),
         (68, 1.),
         (87, 1.),
         (88, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (99, 1.),
         (70, 1.),
         (119, 1.),
@@ -41,11 +41,11 @@ const ROWS: &[&[(u16, f32)]] = &[
         (12, 1.),
         (13, 1.),
         (14, 2.),
-        (0, 0.35),
+        (0, 0.5),
         (110, 1.),
         (102, 1.),
         (104, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (69, 1.),
         (98, 1.),
         (55, 1.),
@@ -66,11 +66,11 @@ const ROWS: &[&[(u16, f32)]] = &[
         (26, 1.),
         (27, 1.),
         (43, 1.5),
-        (0, 0.35),
+        (0, 0.5),
         (111, 1.),
         (107, 1.),
         (109, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (71, 1.),
         (72, 1.),
         (73, 1.),
@@ -90,7 +90,7 @@ const ROWS: &[&[(u16, f32)]] = &[
         (39, 1.),
         (40, 1.),
         (28, 2.25),
-        (0, 4.7),
+        (0, 4.),
         (75, 1.),
         (76, 1.),
         (77, 1.),
@@ -108,9 +108,9 @@ const ROWS: &[&[(u16, f32)]] = &[
         (52, 1.),
         (53, 1.),
         (54, 2.75),
-        (0, 1.35),
+        (0, 1.5),
         (103, 1.),
-        (0, 1.35),
+        (0, 1.5),
         (79, 1.),
         (80, 1.),
         (81, 1.),
@@ -125,11 +125,11 @@ const ROWS: &[&[(u16, f32)]] = &[
         (126, 1.25),
         (127, 1.25),
         (97, 1.25),
-        (0, 0.35),
+        (0, 0.5),
         (105, 1.),
         (108, 1.),
         (106, 1.),
-        (0, 0.35),
+        (0, 0.5),
         (82, 2.),
         (83, 1.),
     ],
@@ -212,7 +212,7 @@ pub fn label(code: u16) -> String {
         .replace('_', " ")
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Position {
     pub x: f32,
     pub y: f32,
@@ -223,7 +223,7 @@ pub struct Position {
 pub fn positions(iso: bool) -> std::collections::BTreeMap<u16, Position> {
     let mut entries = std::collections::BTreeMap::new();
     for (row, keys) in ROWS.iter().enumerate() {
-        let y = if row == 0 { 0. } else { row as f32 - 0.65 };
+        let y = if row == 0 { 0. } else { row as f32 - 0.5 };
         let mut x = 0.;
         for &(key, w) in *keys {
             let width = match (iso, key) {
@@ -252,8 +252,9 @@ pub fn positions(iso: bool) -> std::collections::BTreeMap<u16, Position> {
     }
     if iso {
         if let Some(key) = entries.get_mut(&28) {
-            key.x += 1.;
+            key.x += 0.75;
             key.y -= 1.;
+            key.w = 1.5;
             key.h = 2.;
         }
         if let Some(key) = entries.get_mut(&43) {
@@ -265,11 +266,23 @@ pub fn positions(iso: bool) -> std::collections::BTreeMap<u16, Position> {
     entries
 }
 
+pub fn cap_width_quarters(code: u16, positions: &std::collections::BTreeMap<u16, Position>) -> u16 {
+    positions.get(&code).map_or(4, |key| (key.w * 4.) as u16)
+}
+
+pub fn enter_notch(code: u16, iso: bool, width: f32) -> f32 {
+    if iso && code == 28 {
+        0.25_f32.min(width / 3.)
+    } else {
+        0.
+    }
+}
+
 pub fn catalog(iso: bool) -> serde_json::Value {
     let positions = positions(iso);
     (1..=248)
         .filter(|code| is_key(*code))
-        .map(|id| serde_json::json!({"id":id, "name":label(id), "position":positions.get(&id)}))
+        .map(|id| serde_json::json!({"id":id, "name":label(id), "position":positions.get(&id), "width":cap_width_quarters(id, &positions), "notched":iso && id == 28}))
         .collect::<Vec<_>>()
         .into()
 }

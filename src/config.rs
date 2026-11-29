@@ -24,10 +24,12 @@ pub struct Config {
     pub keyboard: bool,
     pub mouse: bool,
     pub mouse_actions: u8,
-    pub mouse_design: u8,
     pub mouse_scale: u16,
     pub key_layout: u8,
     pub physical: bool,
+    pub custom_layout: bool,
+    pub key_widths: BTreeMap<u16, u16>,
+    pub key_positions: BTreeMap<u16, crate::layout::GridPoint>,
     pub arrangement: u8,
     pub align: u8,
     pub selected: BTreeSet<u16>,
@@ -76,10 +78,12 @@ impl Default for Config {
             keyboard: true,
             mouse: true,
             mouse_actions: 127,
-            mouse_design: 0,
             mouse_scale: 100,
             key_layout: 0,
             physical: false,
+            custom_layout: false,
+            key_widths: BTreeMap::new(),
+            key_positions: BTreeMap::new(),
             arrangement: 0,
             align: 1,
             selected: [17, 30, 31, 32, 42, 57].into(),
@@ -142,6 +146,19 @@ impl Config {
         {
             return Err("Invalid key selection or label");
         }
+        if self.key_widths.len() > MAX_KEYS
+            || self.key_positions.len() > MAX_KEYS
+            || self
+                .key_widths
+                .iter()
+                .any(|(key, width)| !crate::keys::is_key(*key) || !(1..=48).contains(width))
+            || self
+                .key_positions
+                .iter()
+                .any(|(key, point)| !crate::keys::is_key(*key) || !point.valid())
+        {
+            return Err("Invalid key width or grid position");
+        }
         if self.devices.len() > MAX_DEVICES
             || self
                 .devices
@@ -154,7 +171,6 @@ impl Config {
             return Err("Invalid device, monitor or font setting");
         }
         if self.mouse_actions > 127
-            || self.mouse_design > 2
             || self.key_layout > 1
             || self.arrangement > 1
             || self.align > 2
@@ -256,10 +272,12 @@ pub fn load(path: &Path) -> Result<Config, String> {
 }
 
 fn parse(data: &[u8]) -> Result<Config, String> {
-    let value: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-    if !value.is_object() {
-        return Err("Settings must be a JSON object".into());
-    }
+    let mut value: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    let prefs = value
+        .as_object_mut()
+        .ok_or("Settings must be a JSON object")?;
+    // Earlier builds let users choose between three mouse drawings.
+    prefs.remove("mouse_design");
     let config: Config = serde_json::from_value(value).map_err(|e| e.to_string())?;
     config.validate()?;
     Ok(config)
@@ -299,6 +317,27 @@ pub fn save(path: &Path, config: &Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_mouse_preferences_preserve_the_rest_of_the_profile() {
+        let config =
+            parse(br#"{"version":1,"mouse_design":2,"key_spacing":19,"physical":true}"#).unwrap();
+        assert_eq!(config.key_spacing, 19);
+        assert!(config.physical);
+        assert!(!config.custom_layout);
+        assert!(config.key_widths.is_empty());
+        assert!(config.key_positions.is_empty());
+        assert!(
+            config
+                .patch("key_widths", serde_json::json!({"57": 0}))
+                .is_err()
+        );
+        assert!(
+            config
+                .patch("key_positions", serde_json::json!({"57":{"x":257,"y":0}}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn rates_and_invalid_preferences() {

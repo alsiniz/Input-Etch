@@ -1,12 +1,16 @@
 #include <QtWidgets>
 #include <QtDBus>
+#include <QtMath>
 #include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <utility>
 
 extern "C" {
 struct App;
+struct SnapPoint { int32_t x, y; bool valid; };
+SnapPoint inputetch_snap(App *, uint16_t, float, float);
 struct PreviewFrame { const uchar *pixels; uint32_t width, height; uint64_t revision; };
 App *inputetch_create();
 void inputetch_destroy(App *);
@@ -123,11 +127,13 @@ public:
 
     Preview() {
         setFrameStyle(QFrame::StyledPanel | QFrame::Sunken);
-        setMinimumHeight(154);
+        setMinimumHeight(88);
+        setMaximumHeight(220);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Overlay preview. Focus here to test selected keyboard controls."));
     }
+    QSize sizeHint() const override { return {360, 146}; }
     void updateFrame(PreviewFrame frame) {
         if (!frame.pixels || frame.revision == revision_) return;
         revision_ = frame.revision;
@@ -192,56 +198,334 @@ protected:
     void inputMethodEvent(QInputMethodEvent *) override {}
 };
 
+class FlowLayout final : public QLayout {
+public:
+    FlowLayout() { setContentsMargins(0, 0, 0, 0); setSpacing(6); }
+    ~FlowLayout() override { while (auto *item = takeAt(0)) delete item; }
+    void addItem(QLayoutItem *item) override { items_.append(item); }
+    int count() const override { return items_.size(); }
+    QLayoutItem *itemAt(int i) const override { return items_.value(i); }
+    QLayoutItem *takeAt(int i) override {
+        return i >= 0 && i < items_.size() ? items_.takeAt(i) : nullptr;
+    }
+    QSize sizeHint() const override { return minimumSize(); }
+    QSize minimumSize() const override {
+        QSize size;
+        for (const auto *item : items_) size = size.expandedTo(item->minimumSize());
+        return size;
+    }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
+    void setGeometry(const QRect &rect) override {
+        QLayout::setGeometry(rect);
+        arrange(rect, true);
+    }
+private:
+    int arrange(const QRect &rect, bool place) const {
+        int x = rect.x(), y = rect.y(), row = 0;
+        for (auto *item : items_) {
+            const auto size = item->sizeHint();
+            if (row && x + size.width() > rect.x() + rect.width()) {
+                x = rect.x();
+                y += row + spacing();
+                row = 0;
+            }
+            if (place) item->setGeometry(QRect(QPoint(x, y), size));
+            x += size.width() + spacing();
+            row = qMax(row, size.height());
+        }
+        return y + row - rect.y();
+    }
+    QList<QLayoutItem *> items_;
+};
+
+struct KeyCap {
+    int id;
+    QString name;
+    QRectF units;
+    bool notched;
+};
+
 class KeyboardDiagram final : public QWidget {
 public:
-    QJsonArray catalog;
     QSet<int> selected;
-    std::function<void(int)> toggle;
+    std::function<void(int)> choose;
+    std::function<SnapPoint(int, QPointF)> snap;
+    std::function<void(int, SnapPoint)> move;
+    std::function<QPointF(QPointF)> pan;
+    std::function<void()> metricsChanged;
 
-    KeyboardDiagram() {
-        setMinimumHeight(148);
-        setAccessibleName(tr("Keyboard diagram. A searchable list is available below."));
+    explicit KeyboardDiagram(bool editor = false) : editor_(editor) {
+        setAccessibleName(editor ? tr("Custom overlay layout. Use arrow keys to move the selected key.")
+            : tr("Physical keyboard diagram. A searchable key list is below."));
+        if (editor_) setFocusPolicy(Qt::StrongFocus);
+        setMouseTracking(true);
     }
+
+    void setKeys(QVector<KeyCap> keys) {
+        keys_ = std::move(keys);
+        bounds_ = {};
+        for (const auto &key : keys_) bounds_ = bounds_.united(key.units);
+        if (bounds_.isEmpty()) bounds_ = {0, 0, 7, 3};
+        if (editor_) bounds_ = bounds_.adjusted(-3, -2, 6, 4);
+    }
+
+    void fit(int viewportWidth) {
+        const double minUnit = qMax(37., fontMetrics().height() * 1.95);
+        step_ = qBound(minUnit, (viewportWidth - 10.) / bounds_.width(), qMax(minUnit, 57.));
+        resize(qCeil(bounds_.width() * step_) + 10, qCeil(bounds_.height() * step_) + 10);
+        update();
+    }
+
+    void setCurrent(int id) { current_ = id; update(); }
+    void setSpacingFraction(double spacing) { spacing_ = spacing; update(); }
+    bool labelsFit() const {
+        return std::all_of(keys_.cbegin(), keys_.cend(), [this](const KeyCap &key) { return fitLabel(key).fits; });
+    }
+
+    QSize sizeHint() const override { return size(); }
+
 protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
-        for (const auto &key : catalog) {
-            const auto entry = key.toObject();
-            const auto position = entry.value("position").toObject();
-            if (position.isEmpty()) continue;
-            QStyleOptionButton option;
-            option.initFrom(this);
-            option.rect = area(position);
-            option.text = fontMetrics().elidedText(entry.value("name").toString(), Qt::ElideRight, option.rect.width()-4);
-            option.state |= selected.contains(entry.value("id").toInt()) ? QStyle::State_On : QStyle::State_Off;
-            style()->drawControl(QStyle::CE_PushButton, &option, &painter, this);
-        }
+    void changeEvent(QEvent *event) override {
+        QWidget::changeEvent(event);
+        if ((event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) && metricsChanged)
+            metricsChanged();
     }
-    void mousePressEvent(QMouseEvent *event) override {
-        if (event->button() != Qt::LeftButton) return;
-        for (const auto &key : catalog) {
-            const auto entry = key.toObject();
-            const auto position = entry.value("position").toObject();
-            if (!position.isEmpty() && area(position).contains(event->position().toPoint())) {
-                toggle(entry.value("id").toInt());
-                return;
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (editor_) {
+            p.fillRect(rect(), palette().base());
+            p.setPen(QPen(palette().color(QPalette::Mid), 1, Qt::DotLine));
+            for (int x = qCeil(bounds_.left()); x <= qFloor(bounds_.right()); ++x) {
+                const auto line = toPixels(QPointF(x, 0)).x();
+                p.drawLine(QPointF(line, 0), QPointF(line, height()));
+            }
+            for (int y = qCeil(bounds_.top()); y <= qFloor(bounds_.bottom()); ++y) {
+                const auto line = toPixels(QPointF(0, y)).y();
+                p.drawLine(QPointF(0, line), QPointF(width(), line));
+            }
+        }
+        for (const auto &key : keys_) {
+            p.save();
+            if (moving_ && key.id == grabbed_) p.setOpacity(0.35);
+            paintKey(p, key, selected.contains(key.id), key.id == current_);
+            p.restore();
+        }
+        if (moving_ && candidate_.valid) {
+            if (const auto *key = lookup(grabbed_)) {
+                auto ghost = *key;
+                ghost.units.moveTopLeft(QPointF(candidate_.x / 4., candidate_.y / 4.));
+                p.setOpacity(0.88);
+                paintKey(p, ghost, true, true);
             }
         }
     }
-private:
-    QRect area(const QJsonObject &p) const {
-        const auto step = std::min(width()/23.5, height()/6.5);
-        return QRectF(p.value("x").toDouble()*step, p.value("y").toDouble()*step,
-                      p.value("w").toDouble()*step-2, p.value("h").toDouble()*step-2).toAlignedRect();
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton) return;
+        for (auto it = keys_.crbegin(); it != keys_.crend(); ++it) {
+            if (!shape(*it).contains(event->position())) continue;
+            choose(it->id);
+            if (editor_) {
+                grabbed_ = it->id;
+                press_ = event->position();
+                offset_ = press_ - toPixels(it->units.topLeft());
+                setFocus(Qt::MouseFocusReason);
+            }
+            return;
+        }
     }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!grabbed_ || !(event->buttons() & Qt::LeftButton)) return;
+        if (!moving_ && (event->position() - press_).manhattanLength() < QApplication::startDragDistance())
+            return;
+        moving_ = true;
+        const auto at = pan ? pan(event->position()) : event->position();
+        candidate_ = snap(grabbed_, toUnits(at - offset_));
+        setCursor(candidate_.valid ? Qt::ClosedHandCursor : Qt::ForbiddenCursor);
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (!grabbed_ || event->button() != Qt::LeftButton) return;
+        const auto id = std::exchange(grabbed_, 0);
+        const auto wasMoving = std::exchange(moving_, false);
+        unsetCursor();
+        if (wasMoving && candidate_.valid) move(id, candidate_);
+        update();
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        const auto *key = lookup(current_);
+        const QPoint delta = event->key() == Qt::Key_Left ? QPoint(-1, 0)
+            : event->key() == Qt::Key_Right ? QPoint(1, 0)
+            : event->key() == Qt::Key_Up ? QPoint(0, -1)
+            : event->key() == Qt::Key_Down ? QPoint(0, 1) : QPoint();
+        if (!editor_ || !key || delta.isNull()) { QWidget::keyPressEvent(event); return; }
+        const auto point = snap(key->id, key->units.topLeft() + QPointF(delta));
+        if (point.valid) move(key->id, point);
+        event->accept();
+    }
+
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::ToolTip) {
+            auto *help = static_cast<QHelpEvent *>(event);
+            for (const auto &key : keys_) {
+                if (!shape(key).contains(help->pos())) continue;
+                QToolTip::showText(help->globalPos(), key.name, this);
+                return true;
+            }
+            QToolTip::hideText();
+        }
+        return QWidget::event(event);
+    }
+
+private:
+    const KeyCap *lookup(int id) const {
+        const auto it = std::find_if(keys_.cbegin(), keys_.cend(), [id](const KeyCap &key) { return key.id == id; });
+        return it != keys_.cend() ? &*it : nullptr;
+    }
+    QPointF toPixels(QPointF u) const { return (u - bounds_.topLeft()) * step_ + QPointF(5, 5); }
+    QPointF toUnits(QPointF p) const { return (p - QPointF(5, 5)) / step_ + bounds_.topLeft(); }
+    QRectF area(const KeyCap &key) const {
+        const auto box = QRectF(toPixels(key.units.topLeft()), key.units.size() * step_);
+        const double gap = editor_ ? qMin(spacing_ * step_, box.width() * 0.45) / 2. : 1.5;
+        const double vertical = editor_ ? spacing_ * step_ / 2. : 1.5;
+        return box.adjusted(gap, vertical, -gap, -vertical);
+    }
+    double notch(const KeyCap &key) const {
+        return key.notched ? qMin(0.25, key.units.width() / 3.) * step_ : 0.;
+    }
+    QPainterPath shape(const KeyCap &key) const {
+        const QRectF box = area(key);
+        QPainterPath path;
+        const auto r = qMin(5., qMin(box.width(), box.height()) / 3.);
+        if (key.notched) {
+            QPainterPath upper, lower;
+            upper.addRoundedRect(QRectF(box.left(), box.top(), box.width(), box.height()/2 + r/2), r, r);
+            lower.addRoundedRect(QRectF(box.left() + notch(key), box.top() + box.height()/2 - r/2,
+                box.width() - notch(key), box.height()/2 + r/2), r, r);
+            return upper.united(lower);
+        }
+        path.addRoundedRect(box, r, r);
+        return path;
+    }
+    void paintKey(QPainter &p, const KeyCap &key, bool checked, bool current) const {
+        const auto box = area(key);
+        const auto outline = shape(key);
+        if (editor_ || key.notched) {
+            p.setPen(palette().color(current ? QPalette::Highlight : QPalette::Mid));
+            p.setBrush(palette().brush(checked ? QPalette::Highlight : QPalette::Button));
+            p.drawPath(outline);
+        } else {
+            QStyleOptionButton option;
+            option.initFrom(this);
+            option.rect = box.toAlignedRect();
+            option.state |= checked ? QStyle::State_On | QStyle::State_Sunken : QStyle::State_Raised;
+            style()->drawControl(QStyle::CE_PushButtonBevel, &option, &p, this);
+        }
+
+        const auto label = fitLabel(key);
+        p.save();
+        p.setClipPath(outline);
+        p.setFont(label.font);
+        p.setPen(palette().color((editor_ || key.notched) && checked
+            ? QPalette::HighlightedText : QPalette::ButtonText));
+        const QFontMetricsF metrics(label.font);
+        double y = label.box.center().y() - label.lines.size() * metrics.height()/2;
+        for (const auto &line : label.lines) {
+            p.drawText(QRectF(label.box.left(), y, label.box.width(), metrics.height()), Qt::AlignCenter, line);
+            y += metrics.height();
+        }
+        p.restore();
+    }
+
+    struct LabelFit { QFont font; QStringList lines; QRectF box; bool fits; };
+    LabelFit fitLabel(const KeyCap &key) const {
+        const auto box = area(key);
+        const double padding = qMin(4., box.width() * 0.13);
+        const auto labelBox = box.adjusted(notch(key) + padding, 2, -padding, -2);
+        const QStringList one{key.name};
+        const int breakpoint = key.name.indexOf(' ');
+        const QStringList two = breakpoint > 0
+            ? QStringList{key.name.left(breakpoint), key.name.mid(breakpoint + 1)} : one;
+        auto fitted = font();
+        int size = qBound(6, QFontInfo(fitted).pixelSize(), 34);
+        for (; size >= 6; --size) {
+            fitted.setPixelSize(size);
+            const QFontMetricsF metrics(fitted);
+            const auto fits = [&](const QStringList &candidate) {
+                return metrics.height() * candidate.size() <= labelBox.height()
+                    && std::all_of(candidate.cbegin(), candidate.cend(), [&](const QString &line) {
+                        return qMax(metrics.horizontalAdvance(line), metrics.tightBoundingRect(line).width() + 1)
+                            <= labelBox.width();
+                    });
+            };
+            if (fits(one)) return {fitted, one, labelBox, true};
+            if (fits(two)) return {fitted, two, labelBox, true};
+        }
+        return {fitted, one, labelBox, false};
+    }
+
+    QVector<KeyCap> keys_;
+    QRectF bounds_{0, 0, 20, 6.5};
+    double step_ = 37.;
+    double spacing_ = 0.;
+    const bool editor_;
+    int current_ = 0, grabbed_ = 0;
+    bool moving_ = false;
+    QPointF press_, offset_;
+    SnapPoint candidate_{};
+};
+
+class KeyboardScroll final : public QScrollArea {
+public:
+    explicit KeyboardScroll(KeyboardDiagram *diagram, bool editor) : diagram_(diagram), editor_(editor) {
+        setWidget(diagram);
+        setFrameShape(editor ? QFrame::StyledPanel : QFrame::NoFrame);
+        setVerticalScrollBarPolicy(editor ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        diagram_->metricsChanged = [this] { fit(); };
+        if (editor_) {
+            diagram_->pan = [this](QPointF point) {
+                const auto mouse = diagram_->mapTo(viewport(), point.toPoint());
+                const auto advance = [](QScrollBar *bar, int distance, int size) {
+                    const auto before = bar->value();
+                    if (distance < 22) bar->setValue(before - 16);
+                    else if (distance > size - 22) bar->setValue(before + 16);
+                    return bar->value() - before;
+                };
+                return point + QPointF(advance(horizontalScrollBar(), mouse.x(), viewport()->width()),
+                    advance(verticalScrollBar(), mouse.y(), viewport()->height()));
+            };
+        }
+    }
+    void fit() {
+        diagram_->fit(viewport()->width());
+        const auto bar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+        const auto full = diagram_->height() + bar + 2*frameWidth();
+        const auto height = editor_ ? qMin(full, 290) : full;
+        if (height != minimumHeight()) setFixedHeight(height);
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QScrollArea::resizeEvent(event);
+        fit();
+    }
+private:
+    KeyboardDiagram *diagram_;
+    bool editor_;
 };
 
 class Settings final : public QWidget {
 public:
     explicit Settings(App *app) : app_(app) {
         setWindowTitle(tr("InputEtch"));
-        resize(900, 760);
-        setMinimumSize(680, 540);
+        const auto *primary = QGuiApplication::primaryScreen();
+        const auto screen = primary ? primary->availableGeometry() : QRect(0, 0, 1060, 830);
+        resize(qBound(260, screen.width()-24, 1060), qBound(220, screen.height()-42, 830));
         auto *main = new QVBoxLayout(this);
 
         auto *header = new QHBoxLayout;
@@ -263,8 +547,24 @@ public:
         preview_ = new Preview;
         preview_->demo = [this](int id, bool down) { demo(id, down); };
         preview_->resized = [this] { pending(); };
-        main->addWidget(preview_);
-        auto *test = new QHBoxLayout;
+        auto *previewToggle = new QToolButton;
+        previewToggle->setText(tr("Live preview"));
+        previewToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        previewToggle->setCheckable(true);
+        auto *previewPanel = new QWidget;
+        auto *previewLayout = new QVBoxLayout(previewPanel);
+        previewLayout->setContentsMargins(0, 0, 0, 0);
+        previewLayout->addWidget(preview_);
+        connect(previewToggle, &QToolButton::toggled, this, [=](bool visible) {
+            previewToggle->setArrowType(visible ? Qt::DownArrow : Qt::RightArrow);
+            previewPanel->setVisible(visible);
+        });
+        previewToggle->setChecked(screen.height() >= 560);
+        previewToggle->setArrowType(previewToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+        previewPanel->setVisible(previewToggle->isChecked());
+        main->addWidget(previewToggle, 0, Qt::AlignLeft);
+        main->addWidget(previewPanel);
+        auto *test = new FlowLayout;
         test->addWidget(new QLabel(tr("Preview mouse")));
         const std::array<QString, 7> actions{tr("Left"), tr("Right"), tr("Middle"), tr("Scroll up"), tr("Scroll down"), tr("M4"), tr("M5")};
         for (int i = 0; i < int(actions.size()); ++i) {
@@ -273,8 +573,7 @@ public:
             connect(button, &QPushButton::released, this, [this, i] { demo(1000+i, false); });
             test->addWidget(button);
         }
-        test->addStretch();
-        main->addLayout(test);
+        previewLayout->addLayout(test);
 
         tabs_ = new QTabWidget;
         main->addWidget(tabs_, 1);
@@ -315,12 +614,38 @@ public:
         demo(17, true);
         demo(1000, true);
         QTimer::singleShot(80, this, [this] {demo(17, false); demo(1000, false); demo(1003, true);});
-        QTimer::singleShot(250, this, [this] {tabs_->setCurrentIndex(1);});
+        QTimer::singleShot(250, this, [this] {
+            tabs_->setCurrentIndex(1);
+            const auto *screen = windowHandle()->screen();
+            if (!diagram_->labelsFit() || (screen && screen->availableGeometry().size().expandedTo(size()) != screen->availableGeometry().size())) {
+                qWarning("UI smoke check failed: keyboard labels or settings window exceed their available space");
+                QApplication::exit(2);
+            }
+            qInfo() << "UI smoke" << size() << "scale" << devicePixelRatioF()
+                << "font" << QFontInfo(font()).family() << QFontInfo(font()).pointSizeF()
+                << "style" << style()->objectName();
+        });
         QTimer::singleShot(350, this, [this] {tabs_->setCurrentIndex(2);});
         QTimer::singleShot(450, this, [this] {tabs_->setCurrentIndex(3);});
     }
 protected:
-    void showEvent(QShowEvent *event) override { QWidget::showEvent(event); pending(); }
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        if (!screenConnected_ && windowHandle()) {
+            connect(windowHandle(), &QWindow::screenChanged, this, [this] { pending(); });
+            screenConnected_ = true;
+        }
+        pending();
+    }
+    bool event(QEvent *event) override {
+        const auto type = event->type();
+        if (preview_ && (type == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+            || type == QEvent::DevicePixelRatioChange
+#endif
+        )) pending();
+        return QWidget::event(event);
+    }
     void hideEvent(QHideEvent *event) override { QWidget::hideEvent(event); pending(); }
 
 private:
@@ -373,6 +698,7 @@ private:
         auto *body = new QWidget;
         auto *form = new QFormLayout(body);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         area->setWidget(body);
         tabs_->addTab(area, name);
         return form;
@@ -538,18 +864,15 @@ private:
         auto *form = tab(tr("Keyboard"));
         checkbox(form, "keyboard", tr("Show keyboard"));
         choice(form, "key_layout", tr("Physical keyboard"), {tr("US ANSI"), tr("ISO")});
-        auto *physicalChoice = new QComboBox;
-        physicalChoice->addItems({tr("Compact"), tr("Physical positions")});
-        form->addRow(tr("Keycap arrangement"), physicalChoice);
-        connect(physicalChoice, &QComboBox::currentIndexChanged, this, [this](int i) {set("physical", i == 1);});
-        fields_.insert("physical", [physicalChoice](const QJsonValue &v) {
-            const QSignalBlocker guard(physicalChoice);
-            physicalChoice->setCurrentIndex(v.toBool() ? 1 : 0);
-        });
+        layoutMode_ = new QComboBox;
+        layoutMode_->addItems({tr("Compact"), tr("Physical positions"), tr("Custom grid")});
+        form->addRow(tr("Keycap arrangement"), layoutMode_);
+        connect(layoutMode_, &QComboBox::activated, this, [this](int i) {set("layout_mode", i);});
         diagram_ = new KeyboardDiagram;
-        diagram_->toggle = [this](int id) {toggleKey(id);};
-        form->addRow(diagram_);
-        auto *presets = new QHBoxLayout;
+        diagram_->choose = [this](int id) {selectKey(id); toggleKey(id);};
+        diagramScroll_ = new KeyboardScroll(diagram_, false);
+        form->addRow(diagramScroll_);
+        auto *presets = new FlowLayout;
         auto button = [this, presets](const QString &text, std::function<QJsonArray()> items) {
             auto *control = new QPushButton(text);
             connect(control, &QPushButton::clicked, this, [this, items] {set("selected", items());});
@@ -560,7 +883,7 @@ private:
         button(tr("Modifiers"), [] {return QJsonArray{29,42,54,56,97,100,125,126};});
         button(tr("Select all"), [this] {
             QJsonArray all;
-            for (const auto &key : diagram_->catalog) all.append(key.toObject().value("id"));
+            for (const auto &key : catalog_) all.append(key.toObject().value("id"));
             return all;
         });
         button(tr("Clear"), [] {return QJsonArray{};});
@@ -609,14 +932,72 @@ private:
             else labels.insert(id, label_->text());
             set("labels", labels);
         });
+        keyWidth_ = new QDoubleSpinBox;
+        keyWidth_->setRange(0.25, 12.);
+        keyWidth_->setDecimals(2);
+        keyWidth_->setSingleStep(0.25);
+        keyWidth_->setSuffix(tr(" U"));
+        keyWidth_->setKeyboardTracking(false);
+        keyWidth_->setAccessibleName(tr("Width of current key"));
+        widthReset_ = new QPushButton(tr("Reset width"));
+        auto *width = new QHBoxLayout;
+        width->addWidget(keyWidth_, 1);
+        width->addWidget(widthReset_);
+        form->insertRow(3, tr("Width of current key"), width);
+        connect(keyWidth_, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+            const auto id = currentKey();
+            if (!id) return;
+            const int quarters = qRound(value * 4);
+            const auto name = QString::number(id);
+            auto widths = config_.value("key_widths").toObject();
+            const QSignalBlocker guard(keyWidth_);
+            keyWidth_->setValue(quarters / 4.);
+            widths.insert(name, quarters);
+            set("key_widths", widths);
+        });
+        connect(widthReset_, &QPushButton::clicked, this, [this] {
+            auto widths = config_.value("key_widths").toObject();
+            widths.remove(QString::number(currentKey()));
+            set("key_widths", widths);
+        });
+
+        editorPanel_ = new QWidget;
+        auto *panel = new QVBoxLayout(editorPanel_);
+        panel->setContentsMargins(0, 0, 0, 0);
+        panel->addWidget(note(tr("Drag selected keys to the grid. Nearby keys snap at their edges. Empty space snaps in 1U steps.")));
+        editor_ = new KeyboardDiagram(true);
+        editor_->choose = [this](int id) {selectKey(id);};
+        editor_->snap = [this](int id, QPointF point) {
+            return inputetch_snap(app_, uint16_t(id), float(point.x()), float(point.y()));
+        };
+        editor_->move = [this](int id, SnapPoint point) {
+            // Save the positions actually shown, including any keys just added to the selection.
+            auto positions = config_.value("key_positions").toObject();
+            for (const auto &value : snapshot_.value("keyboard_layout").toArray()) {
+                const auto item = value.toObject();
+                const auto pos = item.value("position").toObject();
+                const auto x = qRound(pos.value("x").toDouble()*4);
+                const auto y = qRound(pos.value("y").toDouble()*4);
+                if (qAbs(x) <= 256 && qAbs(y) <= 256) {
+                    positions.insert(QString::number(item.value("id").toInt()), QJsonObject{{"x",x},{"y",y}});
+                }
+            }
+            positions.insert(QString::number(id), QJsonObject{{"x",point.x},{"y",point.y}});
+            set("key_positions", positions);
+        };
+        editorScroll_ = new KeyboardScroll(editor_, true);
+        panel->addWidget(editorScroll_);
+        auto *reset = new QPushButton(tr("Reset grid positions"));
+        connect(reset, &QPushButton::clicked, this, [this] {set("reset_layout", QJsonValue());});
+        panel->addWidget(reset, 0, Qt::AlignLeft);
+        form->insertRow(4, editorPanel_);
         form->addRow(note(tr("The overlay uses physical device codes. Your compositor's key remaps and composed text may differ.")));
     }
 
     void appearanceTab(const std::array<QString, 7> &actions) {
         auto *form = tab(tr("Appearance"));
         checkbox(form, "mouse", tr("Show mouse"));
-        choice(form, "mouse_design", tr("Mouse design"), {tr("Minimal"), tr("Ergonomic"), tr("Gaming")});
-        auto *mouseActions = new QHBoxLayout;
+        auto *mouseActions = new FlowLayout;
         for (int i = 0; i < int(actions.size()); ++i) {
             auto *button = new QCheckBox(actions[i]);
             mouseActions->addWidget(button);
@@ -692,7 +1073,7 @@ private:
         rate(form, "obs_fps", tr("OBS output FPS"));
         dimensions_ = note({});
         form->addRow(tr("Recommended source size"), dimensions_);
-        auto *controls = new QHBoxLayout;
+        auto *controls = new FlowLayout;
         copy_ = new QPushButton(tr("Copy Browser Source URL"));
         connect(copy_, &QPushButton::clicked, this, [this] {
             QGuiApplication::clipboard()->setText(snapshot_.value("obs_url").toString());
@@ -715,13 +1096,46 @@ private:
         for (const auto &v : selected) result.append(v);
         set("selected", result);
     }
-    void syncLabel() {
+    int currentKey() const {
         const auto *item = keyList_->currentItem();
-        label_->setEnabled(item != nullptr);
-        if (item && !label_->hasFocus()) {
-            const auto number = QString::number(item->data(Qt::UserRole).toInt());
-            label_->setText(config_.value("labels").toObject().value(number).toString());
+        return item ? item->data(Qt::UserRole).toInt() : 0;
+    }
+
+    void selectKey(int id) {
+        for (int i = 0; i < keyList_->count(); ++i) {
+            auto *item = keyList_->item(i);
+            if (item->data(Qt::UserRole).toInt() == id) {
+                keyList_->setCurrentItem(item);
+                if (!item->isHidden()) keyList_->scrollToItem(item);
+                return;
+            }
         }
+    }
+
+    static KeyCap keyCap(const QJsonObject &obj, const QString &name) {
+        const auto p = obj.value("position").toObject();
+        return {obj.value("id").toInt(), name,
+            QRectF(p.value("x").toDouble(), p.value("y").toDouble(), p.value("w").toDouble(), p.value("h").toDouble()),
+            obj.value("notched").toBool()};
+    }
+
+    void syncLabel() {
+        const auto id = currentKey();
+        const auto number = QString::number(id);
+        label_->setEnabled(id != 0);
+        keyWidth_->setEnabled(id != 0);
+        const auto widths = config_.value("key_widths").toObject();
+        widthReset_->setEnabled(widths.contains(number) && id != 0);
+        editor_->setCurrent(id);
+        diagram_->setCurrent(id);
+        if (!id) {
+            keyWidth_->clear();
+            return;
+        }
+        if (!label_->hasFocus())
+            label_->setText(config_.value("labels").toObject().value(number).toString());
+        const QSignalBlocker guard(keyWidth_);
+        keyWidth_->setValue(widths.value(number).toInt(standardWidths_.value(id, 4))/4.);
     }
     void refresh() {
         const auto revision = inputetch_ui_revision(app_);
@@ -801,8 +1215,21 @@ private:
         {
             const QSignalBlocker guard(keyList_);
             const auto catalog = snapshot_.value("keyboard_catalog").toArray();
-            if (catalog != diagram_->catalog) {
-                diagram_->catalog = catalog;
+            if (catalog != catalog_) {
+                catalog_ = catalog;
+                standardWidths_.clear();
+                keyNames_.clear();
+                QVector<KeyCap> keys;
+                for (const auto &value : catalog) {
+                    const auto key = value.toObject();
+                    const auto name = key.value("name").toString();
+                    const auto id = key.value("id").toInt();
+                    standardWidths_.insert(id, key.value("width").toInt());
+                    keyNames_.insert(id, name);
+                    if (key.value("position").isObject()) keys.append(keyCap(key, name));
+                }
+                diagram_->setKeys(std::move(keys));
+                diagramScroll_->fit();
                 const int current = keyList_->currentItem() ? keyList_->currentItem()->data(Qt::UserRole).toInt() : 0;
                 keyList_->clear();
                 for (const auto &value : catalog) {
@@ -821,6 +1248,25 @@ private:
                 item->setCheckState(diagram_->selected.contains(item->data(Qt::UserRole).toInt()) ? Qt::Checked : Qt::Unchecked);
             }
             diagram_->update();
+            const bool custom = config_.value("custom_layout").toBool();
+            const auto positions = snapshot_.value("keyboard_layout");
+            const auto labels = config_.value("labels").toObject();
+            if (custom && (positions != previous.value("keyboard_layout")
+                    || labels != previous.value("config").toObject().value("labels").toObject())) {
+                QVector<KeyCap> keys;
+                for (const auto &value : positions.toArray()) {
+                    const auto key = value.toObject();
+                    const auto id = key.value("id").toInt();
+                    keys.append(keyCap(key, labels.value(QString::number(id)).toString(keyNames_.value(id))));
+                }
+                editor_->setKeys(std::move(keys));
+                editorScroll_->fit();
+            }
+            const auto gap = config_.value("key_spacing").toDouble();
+            editor_->setSpacingFraction(gap / qMax(1., gap + config_.value("key_size").toDouble()));
+            editorPanel_->setVisible(custom);
+            const QSignalBlocker modeGuard(layoutMode_);
+            layoutMode_->setCurrentIndex(custom ? 2 : config_.value("physical").toBool() ? 1 : 0);
             syncLabel();
         }
     }
@@ -832,11 +1278,20 @@ private:
     std::array<QSocketNotifier *, 3> notifiers_{};
     std::array<QCheckBox *, 7> mouseActions_{};
     uint64_t uiRevision_ = 0;
+    bool screenConnected_ = false;
     QLabel *status_{}, *warning_{}, *session_{}, *overlay_{}, *obs_{}, *dimensions_{};
     QPushButton *start_{}, *copy_{}, *font_{};
     QTabWidget *tabs_{};
     Preview *preview_{};
-    KeyboardDiagram *diagram_{};
+    KeyboardDiagram *diagram_{}, *editor_{};
+    KeyboardScroll *diagramScroll_{}, *editorScroll_{};
+    QWidget *editorPanel_{};
+    QComboBox *layoutMode_{};
+    QDoubleSpinBox *keyWidth_{};
+    QPushButton *widthReset_{};
+    QJsonArray catalog_;
+    QHash<int, int> standardWidths_;
+    QHash<int, QString> keyNames_;
     QListWidget *devices_{}, *keyList_{};
     QLineEdit *label_{};
     QComboBox *monitor_{};
@@ -849,13 +1304,30 @@ extern "C" int inputetch_qt_run(int argc, char **argv) noexcept {
         QApplication::setApplicationVersion(QStringLiteral(INPUTETCH_VERSION));
         QApplication::setOrganizationName("InputEtch");
         QApplication::setDesktopFileName("io.github.alsiniz.InputEtch");
+        const bool smoke = qt.arguments().contains("--smoke-test");
+        if (smoke) {
+            const auto value = qEnvironmentVariable("INPUTETCH_SMOKE_FONT");
+            const auto delimiter = value.lastIndexOf(',');
+            bool parsed = false;
+            const auto size = value.mid(delimiter + 1).toDouble(&parsed);
+            if (delimiter > 0 && parsed && size > 0) {
+                const auto family = value.left(delimiter);
+                QFont font(family);
+                font.setPointSizeF(size);
+                QApplication::setFont(font);
+                if (QFontInfo(font).family() != family) {
+                    qWarning() << "Test font unavailable" << family;
+                    return 2;
+                }
+            }
+        }
         const auto icon = qEnvironmentVariable("INPUTETCH_ICON");
         if (!icon.isEmpty()) QApplication::setWindowIcon(QIcon(icon));
         std::unique_ptr<App, decltype(&inputetch_destroy)> app(inputetch_create(), &inputetch_destroy);
         if (!app) return 1;
         Settings settings(app.get());
         settings.show();
-        if (qt.arguments().contains("--smoke-test")) {
+        if (smoke) {
             QTimer::singleShot(120, &settings, [&settings] {settings.smoke();});
             const int duration = qBound(1300, qEnvironmentVariableIntValue("INPUTETCH_SMOKE_MS"), 30000);
             QTimer::singleShot(duration, &qt, &QApplication::quit);

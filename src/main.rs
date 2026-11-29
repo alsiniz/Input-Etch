@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod input;
 mod keys;
+mod layout;
 mod obs;
 mod overlay;
 mod scene;

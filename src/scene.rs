@@ -1,6 +1,7 @@
 use crate::{
     config::Config,
     keys::{self, MOUSE_FIRST},
+    layout,
     state::Visual,
 };
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
@@ -11,11 +12,7 @@ use resvg::{
 };
 use std::fmt::Write;
 
-const MICE: [&str; 3] = [
-    include_str!("../assets/mice/minimal.svg"),
-    include_str!("../assets/mice/ergonomic.svg"),
-    include_str!("../assets/mice/gaming.svg"),
-];
+const MOUSE: &str = include_str!("../assets/mice/minimal.svg");
 const REGIONS: [&str; 8] = [
     "shell",
     "left",
@@ -97,47 +94,38 @@ impl Scene {
         let gap = f32::from(c.key_spacing);
         let step = size + gap;
         let pad = f32::from(c.padding);
-        let positions = keys::positions(c.key_layout == 1);
         let mut keyboard = Vec::new();
         if c.keyboard {
-            let mut codes: Vec<_> = c.selected.iter().copied().collect();
-            codes.sort_by(|a, b| match (positions.get(a), positions.get(b)) {
-                (Some(a), Some(b)) => a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.cmp(b),
-            });
-            let on_board = || codes.iter().filter_map(|id| positions.get(id));
-            let left = on_board().map(|p| p.x).reduce(f32::min).unwrap_or(0.);
-            let top = on_board().map(|p| p.y).reduce(f32::min).unwrap_or(0.);
-            let end = on_board()
-                .map(|p| p.y + p.h)
-                .reduce(f32::max)
-                .unwrap_or(top)
-                - top;
-            let mut extra = 0;
-            for (i, code) in codes.into_iter().enumerate() {
-                let grid = |i: usize, y: f32| keys::Position {
-                    x: (i % 12) as f32 * step,
-                    y: (y + (i / 12) as f32) * step,
-                    w: size,
-                    h: size,
+            let keys = layout::keys(c);
+            let left = keys
+                .iter()
+                .map(|key| key.position.x)
+                .reduce(f32::min)
+                .unwrap_or(0.);
+            let top = keys
+                .iter()
+                .map(|key| key.position.y)
+                .reduce(f32::min)
+                .unwrap_or(0.);
+            for key in keys {
+                let code = key.id;
+                let p = key.position;
+                let extent = |u: f32| (u * step - gap).max(u * size * 0.55);
+                let rect = keys::Position {
+                    x: (p.x - left) * step,
+                    y: (p.y - top) * step,
+                    w: extent(p.w),
+                    h: extent(p.h),
                 };
-                let rect = if c.physical {
-                    if let Some(p) = positions.get(&code) {
-                        keys::Position {
-                            x: (p.x - left) * step,
-                            y: (p.y - top) * step,
-                            w: p.w * step - gap,
-                            h: p.h * step - gap,
-                        }
-                    } else {
-                        let p = grid(extra, end);
-                        extra += 1;
-                        p
-                    }
+                let notch = if key.notched {
+                    keys::enter_notch(code, true, p.w) * size
                 } else {
-                    grid(i, 0.)
+                    0.
+                };
+                let label_box = keys::Position {
+                    x: notch,
+                    w: rect.w - notch,
+                    ..rect
                 };
                 let label = c
                     .labels
@@ -145,7 +133,13 @@ impl Scene {
                     .cloned()
                     .unwrap_or_else(|| keys::label(code));
                 let glyph = |font: &harfrust::ShaperFont<'_, '_>, text| {
-                    glyphs(font, text, rect, f32::from(c.font_size))
+                    glyphs(
+                        font,
+                        text,
+                        label_box,
+                        f32::from(c.font_size),
+                        f32::from(c.outline),
+                    )
                 };
                 let path = face
                     .as_ref()
@@ -158,12 +152,14 @@ impl Scene {
                     rect,
                     idle: keycap(
                         rect,
+                        notch,
                         &path,
                         [&c.inactive_fill, &c.inactive_stroke, &c.inactive_text],
                         c,
                     ),
                     active: keycap(
                         rect,
+                        notch,
                         &path,
                         [&c.active_fill, &c.active_stroke, &c.active_text],
                         c,
@@ -173,7 +169,7 @@ impl Scene {
         }
         let mut mouse = Vec::new();
         if c.mouse
-            && let Ok(doc) = roxmltree::Document::parse(MICE[usize::from(c.mouse_design)])
+            && let Ok(doc) = roxmltree::Document::parse(MOUSE)
         {
             let scale = f32::from(c.mouse_scale) * size / 4200.;
             let rect = keys::Position {
@@ -193,7 +189,11 @@ impl Scene {
                 else {
                     continue;
                 };
-                let stroke = (f32::from(c.outline) * 0.75).min(3.);
+                let stroke = if matches!(i, 4 | 5) {
+                    0.
+                } else {
+                    (f32::from(c.outline) * 0.75).min(3.)
+                };
                 let paint = |fill: &str, line: &str| {
                     format!(
                         r#"<path transform="scale({scale:.5})" d="{d}" {} {} stroke-width="{stroke}" stroke-linejoin="round"/>"#,
@@ -367,18 +367,57 @@ fn color(prop: &str, rgba: &str) -> String {
     let a = f32::from(u8::from_str_radix(&rgba[7..], 16).unwrap_or(255)) / 255.;
     format!(r#"{prop}="{}" {prop}-opacity="{a:.5}""#, &rgba[..7])
 }
-fn keycap(rect: keys::Position, path: &str, colors: [&str; 3], c: &Config) -> String {
+fn keycap(rect: keys::Position, notch: f32, glyph: &str, colors: [&str; 3], c: &Config) -> String {
     let border = f32::from(c.outline).min(rect.w.min(rect.h) / 2.);
     let radius = f32::from(c.key_radius).min(rect.w.min(rect.h) / 2.);
-    format!(
-        r#"<rect x="{0}" y="{0}" width="{1}" height="{2}" rx="{radius}" {3} {4} stroke-width="{border}"/><path d="{path}" {5}/>"#,
-        border / 2.,
-        rect.w - border,
-        rect.h - border,
+    let paint = format!(
+        "{} {} stroke-width=\"{border}\"",
         color("fill", colors[0]),
-        color("stroke", colors[1]),
-        color("fill", colors[2])
-    )
+        color("stroke", colors[1])
+    );
+    let inset = border / 2.;
+    let shape = if notch > 0. {
+        let (right, bottom, middle) = (rect.w - inset, rect.h - inset, rect.h / 2.);
+        let path = rounded_polygon(
+            &[
+                (inset, inset),
+                (right, inset),
+                (right, bottom),
+                (notch + inset, bottom),
+                (notch + inset, middle),
+                (inset, middle),
+            ],
+            radius,
+        );
+        format!(r#"<path d="{path}" {paint}/>"#)
+    } else {
+        format!(
+            r#"<rect x="{inset}" y="{inset}" width="{}" height="{}" rx="{radius}" {paint}/>"#,
+            rect.w - border,
+            rect.h - border,
+        )
+    };
+    format!(r#"{shape}<path {glyph} {}/>"#, color("fill", colors[2]))
+}
+
+fn rounded_polygon(points: &[(f32, f32)], radius: f32) -> String {
+    let mut path = String::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let offset = |(a, b): (f32, f32)| {
+            let size = (a - x).abs() + (b - y).abs();
+            let fraction = (radius / size.max(f32::EPSILON)).min(0.5);
+            (x + (a - x) * fraction, y + (b - y) * fraction)
+        };
+        let (ax, ay) = offset(points[(i + points.len() - 1) % points.len()]);
+        let (bx, by) = offset(points[(i + 1) % points.len()]);
+        let command = if i == 0 { 'M' } else { 'L' };
+        let _ = write!(
+            path,
+            "{command}{ax:.3} {ay:.3}Q{x:.3} {y:.3} {bx:.3} {by:.3}"
+        );
+    }
+    path.push('Z');
+    path
 }
 
 fn glyphs(
@@ -386,6 +425,7 @@ fn glyphs(
     text: &str,
     rect: keys::Position,
     size: f32,
+    border: f32,
 ) -> Option<String> {
     let mut glyphs = harfrust::Buffer::new();
     glyphs.push_str(text);
@@ -394,34 +434,22 @@ fn glyphs(
     if glyphs.glyph_infos().iter().any(|g| g.glyph_id == 0) {
         return None;
     }
-    let width = glyphs
-        .glyph_positions()
-        .iter()
-        .map(|p| p.x_advance as f32)
-        .sum::<f32>()
-        .abs();
-    let scale =
-        (size / f32::from(shaper.units_per_em())).min((rect.w - 8.).max(1.) / width.max(1.));
-    let metrics = shaper.metrics();
-    let center = if metrics.use_typo_metrics {
-        metrics.typo_line.or(metrics.hhea_line)
-    } else {
-        metrics.hhea_line.or(metrics.typo_line)
-    }
-    .map_or(f32::from(shaper.units_per_em()) * 0.6, |line| {
-        line.ascender.to_f32() + line.descender.to_f32()
-    });
     let outlines = shaper.outline_glyphs();
     let options = DrawOptions::default();
     let mut path = GlyphPath {
         value: String::new(),
-        scale,
-        x: (rect.w - width * scale) / 2.,
-        y: (rect.h + center * scale) / 2.,
+        x: 0.,
+        y: 0.,
+        bounds: [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
     };
     for (glyph, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
-        let dx = pos.x_offset as f32 * scale;
-        let dy = pos.y_offset as f32 * scale;
+        let dx = pos.x_offset as f32;
+        let dy = pos.y_offset as f32;
         path.x += dx;
         path.y -= dy;
         if let Some(outline) = outlines.get(harfrust::GlyphId::new(glyph.glyph_id)) {
@@ -429,25 +457,39 @@ fn glyphs(
                 .draw(&options, DrawMemory::Scratch, &mut path)
                 .ok()?;
         }
-        path.x += pos.x_advance as f32 * scale - dx;
-        path.y += dy - pos.y_advance as f32 * scale;
+        path.x += pos.x_advance as f32 - dx;
+        path.y += dy - pos.y_advance as f32;
     }
-    (!path.value.is_empty() || text.trim().is_empty()).then_some(path.value)
+    if path.value.is_empty() {
+        return text.trim().is_empty().then(|| String::from(r#"d="""#));
+    }
+    let [left, top, right, bottom] = path.bounds;
+    let (w, h) = ((right - left).max(1.), (bottom - top).max(1.));
+    let pad = (border + 2.).min(rect.w.min(rect.h) * 0.2);
+    let scale = (size / f32::from(shaper.units_per_em()))
+        .min((rect.w - 2. * pad) / w)
+        .min((rect.h - 2. * pad) / h);
+    let x = rect.x + (rect.w - w * scale) / 2. - left * scale;
+    let y = (rect.h - h * scale) / 2. - top * scale;
+    Some(format!(
+        r#"d="{}" transform="translate({x:.4} {y:.4}) scale({scale:.8})""#,
+        path.value
+    ))
 }
 struct GlyphPath {
     value: String,
     x: f32,
     y: f32,
-    scale: f32,
+    bounds: [f32; 4],
 }
 impl GlyphPath {
     fn point(&mut self, x: f32, y: f32) {
-        let _ = write!(
-            self.value,
-            "{:.3} {:.3} ",
-            self.x + x * self.scale,
-            self.y - y * self.scale
-        );
+        let (x, y) = (self.x + x, self.y - y);
+        self.bounds[0] = self.bounds[0].min(x);
+        self.bounds[1] = self.bounds[1].min(y);
+        self.bounds[2] = self.bounds[2].max(x);
+        self.bounds[3] = self.bounds[3].max(y);
+        let _ = write!(self.value, "{x:.3} {y:.3} ");
     }
 }
 impl PathSink for GlyphPath {
@@ -557,12 +599,79 @@ mod tests {
     }
 
     #[test]
+    fn layout_width_and_spacing_are_used_for_svg_and_raster() {
+        use crate::layout::GridPoint;
+        let mut config = Config {
+            mouse: false,
+            padding: 0,
+            selected: [17, 42, 57].into(),
+            ..Config::default()
+        };
+        let db = fontdb::Database::new();
+        let rect = |scene: &Scene, id| {
+            scene
+                .parts
+                .iter()
+                .find(|part| part.id == Some(id))
+                .unwrap()
+                .rect
+        };
+        let compact = Scene::new(&config, &db);
+        assert_eq!(rect(&compact, 17).w, 42.);
+        assert_eq!(rect(&compact, 42).w, 102.);
+        assert_eq!(rect(&compact, 57).w, 294.);
+        config.custom_layout = true;
+        config.key_widths = [(17, 5)].into();
+        config.key_positions = [
+            (17, GridPoint { x: -4, y: 0 }),
+            (42, GridPoint { x: 1, y: 0 }),
+            (57, GridPoint { x: 14, y: 0 }),
+        ]
+        .into();
+        let custom = Scene::new(&config, &db);
+        let (w, h) = custom.size();
+        let first = rect(&custom, 17);
+        let shift = rect(&custom, 42);
+        let space = rect(&custom, 57);
+        assert_eq!(first.w, 54.);
+        assert_eq!(shift.x - first.x - first.w, 6.);
+        assert_eq!(space.x - shift.x - shift.w, 54.);
+        let json_svg = custom.svg();
+        assert!(json_svg.contains("translate(216.0000 0.0000)"));
+        let mut raster = custom.raster(w, h).unwrap();
+        assert_eq!(raster.frame(&[]).width(), w);
+    }
+
+    #[test]
+    fn narrow_caps_fit_ink_at_large_font_and_spacing() {
+        let config = Config {
+            selected: [17].into(),
+            mouse: false,
+            padding: 0,
+            key_size: 24,
+            key_spacing: 24,
+            key_widths: [(17, 1)].into(),
+            labels: [(17, "Wavy typography".into())].into(),
+            font_size: 42,
+            font_family: "DejaVu Serif".into(),
+            font_style: "Italic".into(),
+            ..Config::default()
+        };
+        let db = fonts();
+        let scene = Scene::new(&config, &db);
+        let (w, h) = scene.size();
+        let svg = scene.svg();
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let bounds = tree.root().abs_bounding_box();
+        assert!(bounds.x() >= 0. && bounds.right() <= w as f32 + 0.1);
+        assert!(bounds.y() >= 0. && bounds.bottom() <= h as f32 + 0.1);
+        assert!(scene.raster(w * 2, h * 2).is_some());
+    }
+
+    #[test]
     fn all_mouse_regions_change_pixels_at_two_scales() {
-        for mouse_design in 0..3 {
-            let c = Config {
-                mouse_design,
-                ..Config::default()
-            };
+        {
+            let c = Config::default();
             let scene = Scene::new(&c, &fontdb::Database::new());
             let (w, h) = scene.size();
             for scale in [1, 2] {

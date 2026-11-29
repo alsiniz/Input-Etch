@@ -75,7 +75,10 @@ fn synthetic_soak() {
                     "obs_fps",
                     json!([60, 144, 1, 30][(second as usize / 4) % 4]),
                 );
-                app.update("mouse_design", json!((second / 4) % 3));
+                app.update(
+                    "mouse_scale",
+                    json!([90, 100, 110][(second as usize / 4) % 3]),
+                );
             }
             if second.is_multiple_of(12) {
                 app.update("obs", false.into());
