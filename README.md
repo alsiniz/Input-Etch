@@ -6,9 +6,9 @@ A lightweight, vector-based keyboard and mouse input visualizer for Linux, built
 Run the x86_64 AppImage as your regular desktop user. If the host cannot mount AppImages with FUSE, use the extraction mode.
 
 ```sh
-chmod +x InputEtch-0.1.0-x86_64.AppImage
-./InputEtch-0.1.0-x86_64.AppImage
-APPIMAGE_EXTRACT_AND_RUN=1 ./InputEtch-0.1.0-x86_64.AppImage
+chmod +x InputEtch-0.1.1-x86_64.AppImage
+./InputEtch-0.1.1-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./InputEtch-0.1.1-x86_64.AppImage
 ```
 
 1. Open **Capture** and select your keyboard and mouse. The preview works with capture paused. Click the preview and press a selected key, or use the mouse preview buttons.

@@ -20,7 +20,9 @@ fn main() {
         .unwrap_or_else(|e| panic!("Could not run {}: {e}", moc.display()));
     assert!(status.success(), "Qt moc failed");
 
+    let version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
     cpp.cpp(true)
+        .define("INPUTETCH_VERSION", version.as_str())
         .std("c++17")
         .flag_if_supported("-fPIC")
         .include(out_dir)

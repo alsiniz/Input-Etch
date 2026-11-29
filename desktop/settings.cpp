@@ -443,6 +443,7 @@ private:
     }
     void color(QFormLayout *form, const QString &key, const QString &label) {
         auto *value = new QLineEdit;
+        value->setAccessibleName(label);
         value->setMaxLength(9);
         auto *pick = new QPushButton(tr("Choose…"));
         pick->setAccessibleName(label);
@@ -469,6 +470,7 @@ private:
     }
     void rate(QFormLayout *form, const QString &key, const QString &label) {
         auto *mode = new QComboBox;
+        mode->setAccessibleName(tr("%1 preset").arg(label));
         mode->addItems({tr("30 FPS"), tr("60 FPS"), tr("Custom")});
         auto *value = new QSpinBox;
         value->setRange(1, 240);
@@ -844,6 +846,7 @@ extern "C" int inputetch_qt_run(int argc, char **argv) noexcept {
     try {
         QApplication qt(argc, argv);
         QApplication::setApplicationName("InputEtch");
+        QApplication::setApplicationVersion(QStringLiteral(INPUTETCH_VERSION));
         QApplication::setOrganizationName("InputEtch");
         QApplication::setDesktopFileName("io.github.alsiniz.InputEtch");
         const auto icon = qEnvironmentVariable("INPUTETCH_ICON");

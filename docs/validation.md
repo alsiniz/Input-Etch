@@ -23,3 +23,44 @@ On a test session with a supported compositor, the ignored release test runs one
 ```sh
 cargo test --locked --release app::soak::synthetic_soak -- --ignored --nocapture
 ```
+
+## Test build results
+
+Code revision `21a166f` produced the x86_64 AppImage in [CI](https://github.com/alsiniz/InputEtch/actions/runs/46267184458). Formatting, Clippy with warnings denied, 13 automated tests, RustSec advisories, dependency licenses, and the packaged startup smoke passed. The uploaded application, source archive, and Debian source manifest matched the published SHA-256 sums. [Download the test build](https://github.com/alsiniz/InputEtch/actions/runs/46267184458/artifacts/15311759134)
+
+| Environment | Observed behavior |
+| --- | --- |
+| Debian 12 minimal runtime | The AppImage started under its bundled Qt with no system Qt installed. |
+| Debian 13 runtime with host Qt 6.8.2 | The AppImage selected host Qt with the KDE desktop environment flag and opened offscreen. |
+| Headless Sway 1.7 | The packaged Qt settings and OBS endpoint opened. The Wayland layer used an empty input region and disabled keyboard interaction. Selecting the 2× output created an 816 × 316 buffer for the 408 × 158 logical scene. |
+| Composited X11 under Xvfb | The overlay mapped at its expected anchor and size. A click within its bounds reached the test window under it, and that window retained focus. |
+| Headless Mutter 43.8 | The compositor advertised no layer-shell. Packaged settings opened and the OBS endpoint served its page. |
+| Chromium with the packaged loopback server | Authentication loaded the transparent SVG. Idle sent one initial snapshot. Reload reauthenticated. A simulated 1 FPS highlight cleared immediately on a pause message. |
+| Packaged Qt controls under X11 | Changed Desktop to 144 FPS and OBS to 30 FPS. The desktop overlay kept its window ID, both values persisted on restart, and startup stayed paused. |
+| Packaged Qt with a mock logind service | Lock, suspend and inactivity disabled Start. Unlock, wake and reactivation left capture paused. |
+| Valgrind Memcheck on Qt startup, simulated preview and exit | Zero reported errors and zero definitely, indirectly or possibly lost blocks. |
+
+The Linux cloud test environment used an x86_64 Intel Xeon Platinum 8573C host, a two-CPU quota, Linux 6.18.57, Debian 12 userspace, Qt 6.4.2 and a 1920 × 1080 Xvfb screen with xcompmgr. These measurements use the default 408 × 158 logical scene and the release build. Bazzite hardware measurements are pending.
+
+| Paused GUI configuration | RSS | Threads | File descriptors |
+| --- | ---: | ---: | ---: |
+| Both outputs disabled | 41.0 MiB | 7 | 14 |
+| Desktop only | 42.3 MiB | 7 | 14 |
+| Desktop and OBS | 42.5 MiB | 8 | 18 |
+
+Each paused sample used process counters after two seconds of warm-up. The next four seconds showed zero CPU ticks in each configuration. The process measurements exclude the compositor and OBS.
+
+The release cadence test submitted synthetic state transitions roughly every 2 ms under composited X11. Over about 2.4 seconds per setting, presentation counters showed the following rates.
+
+| Configured limit | Desktop frames/s | OBS snapshots/s |
+| ---: | ---: | ---: |
+| 1 | 0.82 | 0.82 |
+| 30 | 29.15 | 29.15 |
+| 60 | 55.82 | 55.82 |
+| 144 | 90.83 | 90.83 |
+
+The cadence counters measure app output. Physical event-to-visible latency, actual OBS render rate, Plasma theme selection, real device permission and hotplug behavior, fractional-scale display changes, and session lock and suspend on the Bazzite target remain hands-on checks. Native and Flatpak OBS Browser Source checks are also pending.
+
+The user ended the initial synthetic soak after about 17 minutes to move to the next build. The last sample recorded 2,625 OBS reconnects, 4 threads and 15 file descriptors. After warm-up the test process used 15,560–17,092 kB RSS. The full one-hour run remains pending.
+
+The Chromium raster check also covered 1280 × 720, 1920 × 1080, 2560 × 1440 and 3840 × 2160 viewports with transparent edges.

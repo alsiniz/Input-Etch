@@ -13,6 +13,8 @@ from urllib.request import Request, urlopen
 
 
 def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: appimage_smoke.py APPIMAGE")
     image = Path(sys.argv[1]).resolve(strict=True)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

@@ -31,7 +31,11 @@ install -m644 "packaging/$app_id.desktop" "$deploy/"
 install -m644 "packaging/$app_id.svg" "$deploy/"
 install -m644 "packaging/$app_id.metainfo.xml" "$deploy/usr/share/metainfo/$app_id.appdata.xml"
 ln -s "$app_id.svg" "$deploy/.DirIcon"
-install -m644 LICENSE assets/fonts/LICENSE-DejaVu.txt "$deploy/usr/share/licenses/"
+install -m644 LICENSE assets/fonts/LICENSE-DejaVu.txt packaging/LICENSE-AppImage-runtime.txt "$deploy/usr/share/licenses/"
+mkdir "$deploy/usr/share/licenses/debian-common"
+for license in Apache-2.0 BSD GPL-2 GPL-3 LGPL-2 LGPL-2.1 LGPL-3; do
+    install -m644 "/usr/share/common-licenses/$license" "$deploy/usr/share/licenses/debian-common/"
+done
 printf '[Paths]\nPrefix=..\nPlugins=plugins\n' > "$deploy/usr/bin/qt.conf"
 desktop-file-validate "$deploy/$app_id.desktop"
 
