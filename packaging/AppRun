@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export INPUTETCH_ICON="$app_dir/io.github.alsiniz.InputEtch.svg"
+
+# Plasma already ships a coordinated Qt runtime, QPA, and theme/style plugins.
+# Keep its normal plugin lookup when the app can link against that runtime.
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:KDE:*|*:Plasma:*)
+        if [ "${INPUTETCH_BUNDLED_QT:-0}" != 1 ] &&
+           resolved=$(ldd "$app_dir/usr/host/inputetch" 2>&1) &&
+           ! printf '%s\n' "$resolved" | grep -E 'not found|version .* required' >/dev/null
+        then
+            exec "$app_dir/usr/host/inputetch" "$@"
+        fi
+        ;;
+esac
+
+export QT_PLUGIN_PATH="$app_dir/usr/plugins"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$app_dir/usr/plugins/platforms"
+export LD_LIBRARY_PATH="$app_dir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$app_dir/usr/bin/inputetch" "$@"

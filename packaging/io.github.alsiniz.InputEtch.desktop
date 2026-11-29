@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=InputEtch
+Comment=Show selected keyboard and mouse controls on the desktop or in OBS
+Exec=inputetch
+Icon=io.github.alsiniz.InputEtch
+Terminal=false
+Categories=Utility;
+StartupNotify=true

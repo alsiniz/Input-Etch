@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.alsiniz.InputEtch</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>InputEtch</name>
+  <summary>Show selected keyboard and mouse controls</summary>
+  <description>
+    <p>Visualize selected keyboard and mouse inputs in a desktop overlay, an OBS Browser Source, or both.</p>
+  </description>
+  <launchable type="desktop-id">io.github.alsiniz.InputEtch.desktop</launchable>
+  <url type="homepage">https://github.com/alsiniz/InputEtch</url>
+</component>

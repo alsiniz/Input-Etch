@@ -1,0 +1,11 @@
+# Architecture
+
+Qt owns the settings window, widget lifetimes, and main event loop. Rust owns preferences, filtered input state, rendering, output lifecycles and the loopback server. The C ABI exchanges validated JSON preferences, status snapshots and short-lived borrowed pixels. Qt copies data synchronously and destroys the Rust controller after the window and its callback objects.
+
+A capture worker opens only explicitly selected evdev nodes using read-only nonblocking file handles. It polls those nodes and a cancellation socket. On SYN_DROPPED the worker clears that device’s held switches, waits for SYN_REPORT, and reconciles selected keys against the device’s current state. Wheel input is coalesced per SYN_REPORT with high-resolution data preferred. A bounded queue wakes Qt only for selected updates. A device failure closes capture and clears both outputs. The settings worker saves the latest complete configuration using a private temporary file and atomic rename.
+
+The state engine tracks held switches by device, aggregates them by visual control and holds a single press generation per selected control. Each output remembers its own last presented revision so short taps survive its cadence without a keystroke history. A monotonic clock drives fade and wheel timing. Output writes go idle when state settles. OBS clients animate from transition snapshots and receive current state on authentication.
+
+The scene module lays out the selected physical keys and mouse regions in logical coordinates. It outlines font glyphs and generates vector markup used by both outputs. Native presentation caches per-region pixmaps at output scale and blends them into a reusable premultiplied buffer. Wayland uses a separate layer-shell surface and compositor-paced shared memory buffers. X11 uses a compositor, a 32-bit visual and an empty input shape. Qt settings are independent of both surfaces.
+
+The OBS server binds only on IPv4 loopback. It validates Host and Origin, checks the initial WebSocket token and keeps the latest snapshot for each client. Browser assets are embedded. The token stays in the URL fragment until the browser sends it in its authentication message. There are no transport endpoints for altering preferences or capture.

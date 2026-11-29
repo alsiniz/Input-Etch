@@ -1,0 +1,16 @@
+InputEtch is licensed under GPL-3.0-only. The application source, build
+instructions, and Cargo.lock are in the corresponding source archive.
+The original mouse graphics and icon use the same license. The included DejaVu
+Sans font has its own license reproduced in LICENSE-DejaVu.txt.
+
+Rust dependency license texts and matching crate source URLs are in rust/.
+
+Bundled Debian library and plugin notices are included in this directory.
+debian-source-packages.tsv lists binary package, corresponding source package,
+and exact Debian source version. With Debian 12 source repositories enabled,
+run apt-get source SOURCE_PACKAGE=SOURCE_VERSION for each unique pair.
+If a version has been superseded, it is archived at https://snapshot.debian.org/.
+Qt source is also available through https://code.qt.io/cgit/qt/.
+
+The AppImage runtime is supplied by the AppImage project under the MIT license.
+Its source and build instructions are at https://github.com/AppImage/type2-runtime.

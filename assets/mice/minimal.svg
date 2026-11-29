@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 142">
+  <path id="shell" fill="#202534" d="M52 3C24 3 10 22 10 51v39c0 31 17 49 42 49s42-18 42-49V51C94 22 80 3 52 3Z"/>
+  <path id="left" fill="#344052" d="M14 51C14 26 27 10 49 7v16c-9 1-13 7-13 15v14H14Z"/>
+  <path id="right" fill="#344052" d="M90 51C90 26 77 10 55 7v16c9 1 13 7 13 15v14h22Z"/>
+  <path id="middle" fill="#526078" d="M52 27a9 9 0 0 1 9 9v15a9 9 0 0 1-18 0V36a9 9 0 0 1 9-9Z"/>
+  <path id="scroll-up" fill="#A3AABD" d="M52 11l6 8H46Z"/>
+  <path id="scroll-down" fill="#A3AABD" d="M46 67h12l-6 8Z"/>
+  <path id="back" fill="#526078" d="M8 77h6v15H8q-5-1-5-5v-5q0-4 5-5Z"/>
+  <path id="forward" fill="#526078" d="M8 58h6v14H8q-5-1-5-5v-4q0-4 5-5Z"/>
+</svg>

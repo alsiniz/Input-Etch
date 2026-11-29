@@ -1,0 +1,43 @@
+name: Linux checks and AppImage
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: rust:1.94-slim-bookworm
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends binutils ca-certificates curl desktop-file-utils file g++ git libudev-dev pkgconf qt6-base-dev qt6-wayland squashfs-tools xvfb xauth xcompmgr fontconfig fonts-dejavu-core python3
+          rustup component add rustfmt clippy
+      - uses: actions/checkout@v4
+      - name: Check formatting, lint and unit tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build and package
+        run: |
+          cargo build --locked --release
+          ./packaging/appimage.sh
+      - name: Verify bundled Qt startup and OBS page
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          python3 tests/appimage_smoke.py dist/InputEtch-0.1.0-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InputEtch-x86_64-test-build
+          path: dist/*
+          if-no-files-found: error
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses

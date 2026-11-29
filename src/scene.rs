@@ -1,0 +1,553 @@
+use crate::{
+    config::Config,
+    keys::{self, MOUSE_FIRST},
+    state::Visual,
+};
+use resvg::{
+    tiny_skia::{Color, Pixmap, PixmapPaint, Transform},
+    usvg,
+};
+use std::fmt::Write;
+
+const MICE: [&str; 3] = [
+    include_str!("../assets/mice/minimal.svg"),
+    include_str!("../assets/mice/ergonomic.svg"),
+    include_str!("../assets/mice/gaming.svg"),
+];
+const REGIONS: [&str; 8] = [
+    "shell",
+    "left",
+    "right",
+    "middle",
+    "scroll-up",
+    "scroll-down",
+    "back",
+    "forward",
+];
+const FALLBACK: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
+
+struct Part {
+    id: Option<u16>,
+    rect: keys::Position,
+    idle: String,
+    active: String,
+}
+
+pub struct Scene {
+    w: f32,
+    h: f32,
+    scale: f32,
+    opacity: u8,
+    parts: Vec<Part>,
+}
+
+pub fn fonts() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    db
+}
+
+impl Scene {
+    pub fn new(c: &Config, db: &fontdb::Database) -> Self {
+        let style = c.font_style.to_ascii_lowercase();
+        let query = fontdb::Query {
+            families: &[fontdb::Family::Name(&c.font_family)],
+            weight: if style.contains("bold") {
+                fontdb::Weight::BOLD
+            } else if style.contains("light") {
+                fontdb::Weight::LIGHT
+            } else if style.contains("medium") {
+                fontdb::Weight::MEDIUM
+            } else {
+                fontdb::Weight::NORMAL
+            },
+            style: if style.contains("italic") {
+                fontdb::Style::Italic
+            } else if style.contains("oblique") {
+                fontdb::Style::Oblique
+            } else {
+                fontdb::Style::Normal
+            },
+            ..Default::default()
+        };
+        db.query(&query)
+            .and_then(|id| {
+                db.with_face_data(id, |bytes, index| {
+                    Self::build(
+                        c,
+                        rustybuzz::Face::from_slice(bytes, index).filter(|face| {
+                            use rustybuzz::ttf_parser::Permissions;
+                            matches!(
+                                face.permissions(),
+                                Some(Permissions::Installable | Permissions::Editable)
+                            ) && face.is_subsetting_allowed()
+                                && face.is_outline_embedding_allowed()
+                        }),
+                    )
+                })
+            })
+            .unwrap_or_else(|| Self::build(c, None))
+    }
+
+    fn build(c: &Config, face: Option<rustybuzz::Face<'_>>) -> Self {
+        let fallback = rustybuzz::Face::from_slice(FALLBACK, 0);
+        let size = f32::from(c.key_size);
+        let gap = f32::from(c.key_spacing);
+        let step = size + gap;
+        let pad = f32::from(c.padding);
+        let positions = keys::positions(c.key_layout == 1);
+        let mut keyboard = Vec::new();
+        if c.keyboard {
+            let mut codes: Vec<_> = c.selected.iter().copied().collect();
+            codes.sort_by(|a, b| match (positions.get(a), positions.get(b)) {
+                (Some(a), Some(b)) => a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.cmp(b),
+            });
+            let on_board = || codes.iter().filter_map(|id| positions.get(id));
+            let left = on_board().map(|p| p.x).reduce(f32::min).unwrap_or(0.);
+            let top = on_board().map(|p| p.y).reduce(f32::min).unwrap_or(0.);
+            let end = on_board()
+                .map(|p| p.y + p.h)
+                .reduce(f32::max)
+                .unwrap_or(top)
+                - top;
+            let mut extra = 0;
+            for (i, code) in codes.into_iter().enumerate() {
+                let grid = |i: usize, y: f32| keys::Position {
+                    x: (i % 12) as f32 * step,
+                    y: (y + (i / 12) as f32) * step,
+                    w: size,
+                    h: size,
+                };
+                let rect = if c.physical {
+                    if let Some(p) = positions.get(&code) {
+                        keys::Position {
+                            x: (p.x - left) * step,
+                            y: (p.y - top) * step,
+                            w: p.w * step - gap,
+                            h: p.h * step - gap,
+                        }
+                    } else {
+                        let p = grid(extra, end);
+                        extra += 1;
+                        p
+                    }
+                } else {
+                    grid(i, 0.)
+                };
+                let label = c
+                    .labels
+                    .get(&code)
+                    .cloned()
+                    .unwrap_or_else(|| keys::label(code));
+                let glyph =
+                    |face: &rustybuzz::Face, s| glyphs(face, s, rect, f32::from(c.font_size));
+                let path = face
+                    .as_ref()
+                    .and_then(|f| glyph(f, &label))
+                    .or_else(|| fallback.as_ref().and_then(|f| glyph(f, &label)))
+                    .or_else(|| fallback.as_ref().and_then(|f| glyph(f, "?")))
+                    .unwrap_or_default();
+                keyboard.push(Part {
+                    id: Some(code),
+                    rect,
+                    idle: keycap(
+                        rect,
+                        &path,
+                        [&c.inactive_fill, &c.inactive_stroke, &c.inactive_text],
+                        c,
+                    ),
+                    active: keycap(
+                        rect,
+                        &path,
+                        [&c.active_fill, &c.active_stroke, &c.active_text],
+                        c,
+                    ),
+                });
+            }
+        }
+        let mut mouse = Vec::new();
+        if c.mouse
+            && let Ok(doc) = roxmltree::Document::parse(MICE[usize::from(c.mouse_design)])
+        {
+            let scale = f32::from(c.mouse_scale) * size / 4200.;
+            let rect = keys::Position {
+                x: 0.,
+                y: 0.,
+                w: 104. * scale,
+                h: 142. * scale,
+            };
+            for (i, region) in REGIONS.iter().enumerate() {
+                if i > 0 && c.mouse_actions & (1 << (i - 1)) == 0 {
+                    continue;
+                }
+                let Some(d) = doc
+                    .descendants()
+                    .find(|n| n.attribute("id") == Some(*region))
+                    .and_then(|n| n.attribute("d"))
+                else {
+                    continue;
+                };
+                let stroke = (f32::from(c.outline) * 0.75).min(3.);
+                let paint = |fill: &str, line: &str| {
+                    format!(
+                        r#"<path transform="scale({scale:.5})" d="{d}" {} {} stroke-width="{stroke}" stroke-linejoin="round"/>"#,
+                        color("fill", fill),
+                        color("stroke", line),
+                    )
+                };
+                mouse.push(Part {
+                    id: i.checked_sub(1).map(|i| MOUSE_FIRST + i as u16),
+                    rect,
+                    idle: paint(
+                        if i == 4 || i == 5 {
+                            &c.inactive_stroke
+                        } else {
+                            &c.mouse_base
+                        },
+                        &c.inactive_stroke,
+                    ),
+                    active: if i == 0 {
+                        String::new()
+                    } else {
+                        paint(&c.mouse_active, &c.active_stroke)
+                    },
+                });
+            }
+        }
+        let (kw, kh) = extents(&keyboard);
+        let (mw, mh) = extents(&mouse);
+        let gutter = if kw > 0. && mw > 0. { gap.max(6.) } else { 0. };
+        let row = c.arrangement == 0;
+        let (width, height) = if row {
+            (kw + mw + gutter, kh.max(mh))
+        } else {
+            (kw.max(mw), kh + mh + gutter)
+        };
+        let align = f32::from(c.align) / 2.;
+        for part in &mut keyboard {
+            part.rect.x += pad + if row { 0. } else { (width - kw) * align };
+            part.rect.y += pad + if row { (height - kh) * align } else { 0. };
+        }
+        for part in &mut mouse {
+            part.rect.x += pad
+                + if row {
+                    kw + gutter
+                } else {
+                    (width - mw) * align
+                };
+            part.rect.y += pad
+                + if row {
+                    (height - mh) * align
+                } else {
+                    kh + gutter
+                };
+        }
+        let (w, h) = ((width + 2. * pad).max(1.), (height + 2. * pad).max(1.));
+        let mut parts = Vec::with_capacity(1 + keyboard.len() + mouse.len());
+        if !c.background.ends_with("00") {
+            parts.push(Part {
+                id: None,
+                rect: keys::Position { x: 0., y: 0., w, h },
+                idle: format!(
+                    r#"<rect width="{w}" height="{h}" {}/>"#,
+                    color("fill", &c.background)
+                ),
+                active: String::new(),
+            });
+        }
+        parts.extend(keyboard);
+        parts.extend(mouse);
+        Self {
+            w,
+            h,
+            scale: (f32::from(c.scale) / 100.).min(3072. / w).min(1728. / h),
+            opacity: c.opacity,
+            parts,
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (
+            (self.w * self.scale).ceil() as u32,
+            (self.h * self.scale).ceil() as u32,
+        )
+    }
+
+    pub fn svg(&self) -> String {
+        let mut svg = svg_open(self.w, self.h);
+        let _ = write!(
+            svg,
+            r#"<g opacity="{:.2}">"#,
+            f32::from(self.opacity) / 100.
+        );
+        for part in &self.parts {
+            let _ = write!(
+                svg,
+                r#"<g transform="translate({:.4} {:.4})">"#,
+                part.rect.x, part.rect.y
+            );
+            if let Some(id) = part.id {
+                let _ = write!(
+                    svg,
+                    r#"<g id="i{id}">{}</g><g id="a{id}" opacity="0">{}</g>"#,
+                    part.idle, part.active
+                );
+            } else {
+                svg.push_str(&part.idle);
+            }
+            svg.push_str("</g>");
+        }
+        svg.push_str("</g></svg>");
+        svg
+    }
+
+    pub fn raster(&self, width: u32, height: u32) -> Option<Raster> {
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 8_294_400 {
+            return None;
+        }
+        let scale = (width as f32 / self.w).min(height as f32 / self.h);
+        let mut layers = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            let keys::Position { x, y, w, h } = part.rect;
+            let px = (x * scale).floor();
+            let py = (y * scale).floor();
+            let tx = x * scale - px;
+            let ty = y * scale - py;
+            let render = |body: &str| -> Option<Pixmap> {
+                let svg = format!("{}{body}</svg>", svg_open(w, h));
+                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+                let mut pix = Pixmap::new(
+                    (w * scale + tx).ceil() as u32,
+                    (h * scale + ty).ceil() as u32,
+                )?;
+                resvg::render(
+                    &tree,
+                    Transform::from_row(scale, 0., 0., scale, tx, ty),
+                    &mut pix.as_mut(),
+                );
+                Some(pix)
+            };
+            layers.push(Layer {
+                id: part.id,
+                x: px as i32,
+                y: py as i32,
+                idle: render(&part.idle)?,
+                active: if part.id.is_some() {
+                    Some(render(&part.active)?)
+                } else {
+                    None
+                },
+            });
+        }
+        Some(Raster {
+            layers,
+            canvas: Pixmap::new(width, height)?,
+            opacity: self.opacity,
+        })
+    }
+}
+
+fn extents(parts: &[Part]) -> (f32, f32) {
+    parts.iter().fold((0_f32, 0_f32), |(w, h), p| {
+        (w.max(p.rect.x + p.rect.w), h.max(p.rect.y + p.rect.h))
+    })
+}
+fn svg_open(w: f32, h: f32) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.5}" height="{h:.5}" viewBox="0 0 {w:.5} {h:.5}">"#
+    )
+}
+fn color(prop: &str, rgba: &str) -> String {
+    let a = f32::from(u8::from_str_radix(&rgba[7..], 16).unwrap_or(255)) / 255.;
+    format!(r#"{prop}="{}" {prop}-opacity="{a:.5}""#, &rgba[..7])
+}
+fn keycap(rect: keys::Position, path: &str, colors: [&str; 3], c: &Config) -> String {
+    let border = f32::from(c.outline).min(rect.w.min(rect.h) / 2.);
+    let radius = f32::from(c.key_radius).min(rect.w.min(rect.h) / 2.);
+    format!(
+        r#"<rect x="{0}" y="{0}" width="{1}" height="{2}" rx="{radius}" {3} {4} stroke-width="{border}"/><path d="{path}" {5}/>"#,
+        border / 2.,
+        rect.w - border,
+        rect.h - border,
+        color("fill", colors[0]),
+        color("stroke", colors[1]),
+        color("fill", colors[2])
+    )
+}
+
+fn glyphs(face: &rustybuzz::Face, text: &str, rect: keys::Position, size: f32) -> Option<String> {
+    let mut text_buf = rustybuzz::UnicodeBuffer::new();
+    text_buf.push_str(text);
+    text_buf.guess_segment_properties();
+    let glyphs = rustybuzz::shape(face, &[], text_buf);
+    if glyphs.glyph_infos().iter().any(|g| g.glyph_id == 0) {
+        return None;
+    }
+    let width = glyphs
+        .glyph_positions()
+        .iter()
+        .map(|p| p.x_advance as f32)
+        .sum::<f32>()
+        .abs();
+    let scale = (size / face.units_per_em() as f32).min((rect.w - 8.).max(1.) / width.max(1.));
+    let mut path = GlyphPath {
+        value: String::new(),
+        scale,
+        x: (rect.w - width * scale) / 2.,
+        y: (rect.h + (f32::from(face.ascender()) + f32::from(face.descender())) * scale) / 2.,
+    };
+    for (glyph, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+        let dx = pos.x_offset as f32 * scale;
+        let dy = pos.y_offset as f32 * scale;
+        path.x += dx;
+        path.y -= dy;
+        face.outline_glyph(
+            rustybuzz::ttf_parser::GlyphId(glyph.glyph_id as u16),
+            &mut path,
+        );
+        path.x += pos.x_advance as f32 * scale - dx;
+        path.y += dy - pos.y_advance as f32 * scale;
+    }
+    Some(path.value)
+}
+struct GlyphPath {
+    value: String,
+    x: f32,
+    y: f32,
+    scale: f32,
+}
+impl GlyphPath {
+    fn point(&mut self, x: f32, y: f32) {
+        let _ = write!(
+            self.value,
+            "{:.3} {:.3} ",
+            self.x + x * self.scale,
+            self.y - y * self.scale
+        );
+    }
+}
+impl rustybuzz::ttf_parser::OutlineBuilder for GlyphPath {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.value.push('M');
+        self.point(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.value.push('L');
+        self.point(x, y);
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.value.push('Q');
+        self.point(a, b);
+        self.point(x, y);
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.value.push('C');
+        self.point(a, b);
+        self.point(c, d);
+        self.point(x, y);
+    }
+    fn close(&mut self) {
+        self.value.push('Z');
+    }
+}
+
+struct Layer {
+    id: Option<u16>,
+    x: i32,
+    y: i32,
+    idle: Pixmap,
+    active: Option<Pixmap>,
+}
+pub struct Raster {
+    layers: Vec<Layer>,
+    canvas: Pixmap,
+    opacity: u8,
+}
+impl Raster {
+    pub fn pixels(&self) -> &Pixmap {
+        &self.canvas
+    }
+    pub fn frame(&mut self, states: &[Visual]) -> &Pixmap {
+        self.canvas.fill(Color::TRANSPARENT);
+        for layer in &self.layers {
+            let level = layer
+                .id
+                .and_then(|id| states.binary_search_by_key(&id, |v| v.id).ok())
+                .map_or(0., |i| if states[i].flash { 1. } else { states[i].level });
+            if level < 1. {
+                self.canvas.draw_pixmap(
+                    layer.x,
+                    layer.y,
+                    layer.idle.as_ref(),
+                    &PixmapPaint {
+                        opacity: 1. - level,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+            if let Some(active) = &layer.active
+                && level > 0.
+            {
+                self.canvas.draw_pixmap(
+                    layer.x,
+                    layer.y,
+                    active.as_ref(),
+                    &PixmapPaint {
+                        opacity: level,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        if self.opacity < 100 {
+            for channel in self.canvas.data_mut() {
+                *channel = (u16::from(*channel) * u16::from(self.opacity) / 100) as u8;
+            }
+        }
+        &self.canvas
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_mouse_regions_change_pixels_at_two_scales() {
+        for mouse_design in 0..3 {
+            let c = Config {
+                mouse_design,
+                ..Config::default()
+            };
+            let scene = Scene::new(&c, &fontdb::Database::new());
+            let (w, h) = scene.size();
+            for scale in [1, 2] {
+                let mut raster = scene.raster(w * scale, h * scale).unwrap();
+                let idle = raster.frame(&[]).data().to_vec();
+                assert_eq!(idle[3], 0);
+                for id in MOUSE_FIRST..MOUSE_FIRST + 7 {
+                    let frame = raster.frame(&[Visual {
+                        id,
+                        level: 1.,
+                        wait_ms: 0,
+                        fade_ms: 0,
+                        flash: false,
+                    }]);
+                    assert_ne!(idle, frame.data());
+                    assert!(
+                        frame
+                            .data()
+                            .chunks_exact(4)
+                            .all(|p| p[..3].iter().all(|v| *v <= p[3]))
+                    );
+                }
+            }
+        }
+    }
+}
