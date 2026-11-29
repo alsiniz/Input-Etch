@@ -3,6 +3,8 @@ use crate::{
     keys::{self, MOUSE_FIRST},
     state::Visual,
 };
+use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
+use read_fonts::TableProvider;
 use resvg::{
     tiny_skia::{Color, Pixmap, PixmapPaint, Transform},
     usvg,
@@ -75,14 +77,11 @@ impl Scene {
                 db.with_face_data(id, |bytes, index| {
                     Self::build(
                         c,
-                        LabelFont::new(bytes, index).filter(|font| {
-                            use ttf_parser::Permissions;
-                            let face = &font.outline;
-                            matches!(
-                                face.permissions(),
-                                Some(Permissions::Installable | Permissions::Editable)
-                            ) && face.is_subsetting_allowed()
-                                && face.is_outline_embedding_allowed()
+                        harfrust::Font::new(bytes.to_vec(), index).filter(|font| {
+                            // Use font outlines only for installable or editable embedding.
+                            font.tables()
+                                .os2()
+                                .is_ok_and(|os2| matches!(os2.fs_type(), 0 | 8))
                         }),
                     )
                 })
@@ -90,10 +89,10 @@ impl Scene {
             .unwrap_or_else(|| Self::build(c, None))
     }
 
-    fn build(c: &Config, face: Option<LabelFont<'_>>) -> Self {
-        let fallback_font = LabelFont::new(FALLBACK, 0);
-        let face = face.as_ref().map(LabelFont::shaper);
-        let fallback = fallback_font.as_ref().map(LabelFont::shaper);
+    fn build(c: &Config, face: Option<harfrust::Font>) -> Self {
+        let fallback_font = harfrust::Font::new(FALLBACK.to_vec(), 0);
+        let face = face.as_ref().map(harfrust::ShaperFont::new);
+        let fallback = fallback_font.as_ref().map(harfrust::ShaperFont::new);
         let size = f32::from(c.key_size);
         let gap = f32::from(c.key_spacing);
         let step = size + gap;
@@ -145,8 +144,8 @@ impl Scene {
                     .get(&code)
                     .cloned()
                     .unwrap_or_else(|| keys::label(code));
-                let glyph = |(face, shaper): &PreparedFont<'_>, s| {
-                    glyphs(face, shaper, s, rect, f32::from(c.font_size))
+                let glyph = |font: &harfrust::ShaperFont<'_, '_>, text| {
+                    glyphs(font, text, rect, f32::from(c.font_size))
                 };
                 let path = face
                     .as_ref()
@@ -382,28 +381,7 @@ fn keycap(rect: keys::Position, path: &str, colors: [&str; 3], c: &Config) -> St
     )
 }
 
-struct LabelFont<'a> {
-    outline: ttf_parser::Face<'a>,
-    font: harfrust::Font,
-}
-
-type PreparedFont<'a> = (&'a ttf_parser::Face<'a>, harfrust::ShaperFont<'a, 'a>);
-
-impl<'a> LabelFont<'a> {
-    fn new(bytes: &'a [u8], index: u32) -> Option<Self> {
-        Some(Self {
-            outline: ttf_parser::Face::parse(bytes, index).ok()?,
-            font: harfrust::Font::new(bytes.to_vec(), index).ok()?,
-        })
-    }
-
-    fn shaper(&self) -> PreparedFont<'_> {
-        (&self.outline, harfrust::ShaperFont::new(&self.font))
-    }
-}
-
 fn glyphs(
-    face: &ttf_parser::Face<'_>,
     shaper: &harfrust::ShaperFont<'_, '_>,
     text: &str,
     rect: keys::Position,
@@ -422,26 +400,39 @@ fn glyphs(
         .map(|p| p.x_advance as f32)
         .sum::<f32>()
         .abs();
-    let scale = (size / f32::from(face.units_per_em())).min((rect.w - 8.).max(1.) / width.max(1.));
+    let scale =
+        (size / f32::from(shaper.units_per_em())).min((rect.w - 8.).max(1.) / width.max(1.));
+    let metrics = shaper.metrics();
+    let center = if metrics.use_typo_metrics {
+        metrics.typo_line.or(metrics.hhea_line)
+    } else {
+        metrics.hhea_line.or(metrics.typo_line)
+    }
+    .map_or(f32::from(shaper.units_per_em()) * 0.6, |line| {
+        line.ascender.to_f32() + line.descender.to_f32()
+    });
+    let outlines = shaper.outline_glyphs();
+    let options = DrawOptions::default();
     let mut path = GlyphPath {
         value: String::new(),
         scale,
         x: (rect.w - width * scale) / 2.,
-        y: (rect.h + (f32::from(face.ascender()) + f32::from(face.descender())) * scale) / 2.,
+        y: (rect.h + center * scale) / 2.,
     };
     for (glyph, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
         let dx = pos.x_offset as f32 * scale;
         let dy = pos.y_offset as f32 * scale;
         path.x += dx;
         path.y -= dy;
-        face.outline_glyph(
-            ttf_parser::GlyphId(u16::try_from(glyph.glyph_id).ok()?),
-            &mut path,
-        );
+        if let Some(outline) = outlines.get(harfrust::GlyphId::new(glyph.glyph_id)) {
+            outline
+                .draw(&options, DrawMemory::Scratch, &mut path)
+                .ok()?;
+        }
         path.x += pos.x_advance as f32 * scale - dx;
         path.y += dy - pos.y_advance as f32 * scale;
     }
-    Some(path.value)
+    (!path.value.is_empty() || text.trim().is_empty()).then_some(path.value)
 }
 struct GlyphPath {
     value: String,
@@ -459,7 +450,7 @@ impl GlyphPath {
         );
     }
 }
-impl ttf_parser::OutlineBuilder for GlyphPath {
+impl PathSink for GlyphPath {
     fn move_to(&mut self, x: f32, y: f32) {
         self.value.push('M');
         self.point(x, y);
@@ -548,6 +539,23 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundled_font_draws_vector_key_labels() {
+        let scene = Scene::new(&Config::default(), &fontdb::Database::new());
+        let svg = scene.svg();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let key = doc
+            .descendants()
+            .find(|element| element.attribute("id") == Some("i17"))
+            .unwrap();
+        let outline = key
+            .children()
+            .find_map(|element| element.attribute("d"))
+            .unwrap();
+        assert!(!outline.is_empty());
+        assert!(outline.starts_with('M'));
+    }
+
     #[test]
     fn all_mouse_regions_change_pixels_at_two_scales() {
         for mouse_design in 0..3 {

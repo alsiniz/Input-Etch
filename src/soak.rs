@@ -143,3 +143,61 @@ fn synthetic_soak() {
         worst_iteration
     );
 }
+
+#[test]
+#[ignore = "wall clock presentation rate measurement under a compositor"]
+fn presentation_rates() {
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut app = App::with_config_path(None).unwrap();
+    assert!(
+        app.overlay.is_some(),
+        "This measurement needs a native overlay backend"
+    );
+    app.update("obs_port", port.into());
+    app.update("obs", true.into());
+    assert!(app.obs.is_some());
+    app.capture_ready = true;
+
+    for rate in [30, 60, 1, 144] {
+        app.update("desktop_fps", json!(rate));
+        app.update("obs_fps", json!(rate));
+        let start = Instant::now();
+        let mut desktop = 0;
+        let mut obs = 0;
+        let mut down = false;
+        while start.elapsed() < Duration::from_millis(2400) {
+            if let Some(overlay) = &app.overlay {
+                let mut fd = libc::pollfd {
+                    fd: overlay.fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: fd points to one initialized pollfd for the duration of poll.
+                if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
+                    app.update_overlay();
+                }
+            }
+            down = !down;
+            app.state.button(0, 17, down, Instant::now(), &app.config);
+            let d = app.desktop_view.last_presentation();
+            let o = app.obs_view.last_presentation();
+            app.tick(0, 0);
+            desktop += usize::from(d != app.desktop_view.last_presentation());
+            obs += usize::from(o != app.obs_view.last_presentation());
+            thread::sleep(Duration::from_millis(2));
+        }
+        let window = start.elapsed().as_secs_f64();
+        let upper = (window * f64::from(rate)).ceil() as usize + 1;
+        assert!((1..=upper).contains(&desktop));
+        assert!((1..=upper).contains(&obs));
+        println!(
+            "{rate} FPS cap, {window:.3}s: desktop {desktop} ({:.2}/s), OBS {obs} ({:.2}/s)",
+            desktop as f64 / window,
+            obs as f64 / window
+        );
+    }
+}

@@ -246,6 +246,11 @@ impl Presenter {
         frame
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_presentation(&self) -> Option<Instant> {
+        self.last
+    }
+
     pub fn reset(&mut self, revision: u64) {
         *self = Self {
             revision,
