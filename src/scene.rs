@@ -119,7 +119,7 @@ impl Scene {
                     h: extent(p.h),
                 };
                 let notch = if key.notched {
-                    keys::enter_notch(code, true, p.w) * step
+                    (keys::enter_notch(code, true, p.w) * step).min(rect.w / 3.)
                 } else {
                     0.
                 };

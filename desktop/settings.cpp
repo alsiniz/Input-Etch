@@ -468,7 +468,7 @@ private:
         return box.adjusted(gap, vertical, -gap, -vertical);
     }
     double notch(const KeyCap &key) const {
-        return key.notched ? qMin(0.25, key.units.width() / 3.) * step_ : 0.;
+        return key.notched ? qMin(qMin(0.25, key.units.width() / 3.) * step_, area(key).width() / 3.) : 0.;
     }
     QPainterPath shape(const KeyCap &key) const {
         const QRectF box = area(key);
