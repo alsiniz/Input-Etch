@@ -1,6 +1,7 @@
 #include <QtWidgets>
 #include <QtDBus>
 #include <QtMath>
+#include <QDesktopServices>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -779,6 +780,9 @@ public:
             pending();
         });
         header->addWidget(status_, 1);
+        about_ = new QPushButton(tr("About"));
+        connect(about_, &QPushButton::clicked, this, &Settings::showAbout);
+        header->addWidget(about_);
         header->addWidget(start_);
         main->addLayout(header);
         warning_ = new QLabel;
@@ -803,7 +807,7 @@ public:
         previewToggle->setChecked(screen.height() >= 560);
         previewToggle->setArrowType(previewToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
         previewPanel->setVisible(previewToggle->isChecked());
-        header->insertWidget(1, previewToggle);
+        header->insertWidget(2, previewToggle);
         main->addWidget(previewPanel);
         const std::array<QString, 7> actions{tr("Left"), tr("Right"), tr("Middle"), tr("Scroll up"), tr("Scroll down"), tr("M4"), tr("M5")};
         tabs_ = new QTabWidget;
@@ -875,8 +879,8 @@ public:
                 });
             });
         }
-        if (qEnvironmentVariableIsSet("INPUTETCH_SMOKE_PICKERS")) {
-            QTimer::singleShot(900, this, [this] {
+        QTimer::singleShot(900, this, [this] {
+            if (qEnvironmentVariableIsSet("INPUTETCH_SMOKE_PICKERS")) {
                 const auto check = [](auto &picker) {
                     bool fits = false;
                     QTimer::singleShot(30, &picker, [&fits] {
@@ -899,9 +903,26 @@ public:
                 if (!check(color)) return;
                 QFontDialog font(QApplication::font(), this);
                 font.setWindowTitle(tr("Label font"));
-                check(font);
+                if (!check(font)) return;
+            }
+            bool aboutFits = false;
+            QTimer inspect;
+            inspect.setSingleShot(true);
+            connect(&inspect, &QTimer::timeout, this, [this, &aboutFits] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                const auto room = screen()->availableGeometry().size();
+                aboutFits = dialog->windowTitle() == tr("About Input Etch")
+                    && dialog->width() <= room.width() && dialog->height() <= room.height();
+                dialog->reject();
             });
-        }
+            inspect.start(30);
+            about_->click();
+            if (!aboutFits) {
+                qWarning("About dialog failed to open or exceeded the screen");
+                QApplication::exit(2);
+            }
+        });
     }
     static void applySmokePalette(const QString &scheme) {
         if (scheme.isEmpty()) return;
@@ -998,6 +1019,73 @@ private:
     }
     void clearLocalInput() {
         if (std::exchange(localInputSeen_, false)) demo(0, false);
+    }
+
+    void showAbout() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("About Input Etch"));
+        dialog.setWindowIcon(windowIcon());
+        auto *layout = new QVBoxLayout(&dialog);
+
+        auto *header = new QHBoxLayout;
+        auto *logo = new QLabel;
+        logo->setPixmap(windowIcon().pixmap(QSize(56, 56), dialog.devicePixelRatioF()));
+        header->addWidget(logo);
+        auto *heading = new QLabel(tr("%1  ·  %2").arg(
+            QApplication::applicationDisplayName(), QApplication::applicationVersion()));
+        heading->setTextFormat(Qt::PlainText);
+        heading->setWordWrap(true);
+        auto font = heading->font();
+        font.setBold(true);
+        if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() + 1);
+        heading->setFont(font);
+        header->addWidget(heading, 1);
+        layout->addLayout(header);
+
+        auto *details = new QTextBrowser;
+        details->setAccessibleName(tr("About Input Etch details"));
+        details->setOpenExternalLinks(true);
+        details->document()->setDefaultStyleSheet(QStringLiteral("a { color: %1; }")
+            .arg(details->palette().link().color().name()));
+        details->setHtml(tr(R"(
+            <p>A lightweight keyboard and mouse input visualizer for Linux.</p>
+            <p><b>Features</b><br>
+            Selected-input overlays for the desktop and OBS Browser Source, live preview,
+            magnetic key layout editing, and customizable colors and animations.</p>
+            <p><b>Development</b><br>
+            <a href="https://github.com/alsiniz">alsiniz</a> (project creator and maintainer),
+            with implementation and troubleshooting assistance from
+            <a href="https://openai.com/">OpenAI ChatGPT</a>.</p>
+            <p><b>Open-source components</b></p>
+            <ul>
+                <li><a href="https://www.qt.io/">Qt %1</a> for settings and Linux desktop integration.</li>
+                <li><a href="https://github.com/linebender/resvg">resvg</a> for vector rendering.</li>
+                <li><a href="https://github.com/tokio-rs/axum">Axum</a> for the local OBS server.</li>
+                <li><a href="https://dejavu-fonts.github.io/">DejaVu Sans</a> for overlay labels.</li>
+            </ul>
+            <p>Input Etch is shared under the <a href="https://github.com/alsiniz/Input-Etch/blob/main/LICENSE"><b>GNU GPL v3.0 only</b></a>.
+            Upstream components keep their own licenses.</p>
+            <p><b>Keep your OBS Browser Source URL private.</b> It contains the access token
+            for your local overlay.</p>
+        )").arg(QString::fromLatin1(qVersion())));
+        layout->addWidget(details, 1);
+
+        auto *support = new QPushButton(tr("Support on Ko-fi"));
+        support->setToolTip(tr("Opens the project's Ko-fi page in your default browser"));
+        connect(support, &QPushButton::clicked, &dialog, [] {
+            QDesktopServices::openUrl(QUrl(QStringLiteral("https://ko-fi.com/alsiniz")));
+        });
+        layout->addWidget(support, 0, Qt::AlignHCenter);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        dialog.ensurePolished();
+        const auto metrics = dialog.fontMetrics();
+        const auto room = screen()->availableGeometry().size() - QSize(16, 48);
+        dialog.resize(QSize(metrics.horizontalAdvance(QLatin1Char('0')) * 72, metrics.lineSpacing() * 32)
+            .expandedTo(dialog.minimumSizeHint()).boundedTo(room));
+        dialog.exec();
     }
 
     void makeTray() {
@@ -1775,7 +1863,7 @@ private:
     QSystemTrayIcon *tray_{};
     QLabel *status_{}, *warning_{}, *session_{}, *overlay_{}, *obs_{}, *dimensions_{};
     CaptureButton *start_{};
-    QPushButton *copy_{}, *font_{};
+    QPushButton *about_{}, *copy_{}, *font_{};
     QTabWidget *tabs_{};
     Preview *preview_{};
     KeyboardDiagram *diagram_{}, *editor_{};
