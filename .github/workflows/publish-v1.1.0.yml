@@ -1,0 +1,44 @@
+name: Publish Input-Etch v1.1.0
+on:
+  push:
+    branches: [release/v1.1.0]
+    paths: [.github/workflows/publish-v1.1.0.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-v1.1.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download tested v1.1.0 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Input-Etch-1.1.0-linux-x86_64
+          run-id: 46427110009
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test -f Input-Etch-1.1.0-x86_64.AppImage
+          test -f Input-Etch-1.1.0-source.tar.gz
+          test -f debian-source-packages.tsv
+          sha256sum -c SHA256SUMS
+      - name: Publish tested release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create v1.1.0 \
+            --target 6a2e61beb7fc2db41a3064371cb9fabf377758ea \
+            --title "Input-Etch v1.1.0" \
+            --generate-notes \
+            dist/Input-Etch-1.1.0-x86_64.AppImage \
+            dist/Input-Etch-1.1.0-source.tar.gz \
+            dist/debian-source-packages.tsv \
+            dist/SHA256SUMS
