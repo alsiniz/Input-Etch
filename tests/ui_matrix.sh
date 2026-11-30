@@ -14,7 +14,7 @@ run() {
     mkdir -p -m 700 "$XDG_RUNTIME_DIR"
     printf '{"desktop":false,"key_layout":%s,"custom_layout":true}\n' "$iso" > "$XDG_CONFIG_HOME/inputetch/settings.json"
     QT_SCALE_FACTOR="$scale" INPUTETCH_SMOKE_FONT="$font" INPUTETCH_SMOKE_PALETTE="$scheme" \
-        INPUTETCH_SMOKE_PALETTE_CHANGE="$changed" xvfb-run -a -s "-screen 0 ${geometry}x24" \
+        INPUTETCH_SMOKE_PALETTE_CHANGE="$changed" INPUTETCH_SMOKE_PICKERS=1 INPUTETCH_SMOKE_MS=1800 xvfb-run -a -s "-screen 0 ${geometry}x24" \
         "$app" -style "$style" --smoke-test
 }
 run baseline 1920x1080 1.0 'DejaVu Sans,10' Fusion 0 breeze-light

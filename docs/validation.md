@@ -91,7 +91,7 @@ Run the matrix with `tests/ui_matrix.sh target/release/inputetch`. Rust tests al
 | FB-011 | Persistent close-to-tray preference with Qt restore, Quit and no-host fallback |
 | FB-012 | Rounded ISO Enter with two-row geometry for collision and edge snapping |
 
-The display matrix covers all five tabs at 100–200% scaling on 720p, 900p, 1080p and 4K virtual screens. It uses Fusion and Windows Qt styles with three DejaVu font families, ANSI and ISO keyboards, representative Breeze Light, Breeze Dark and Gruvbox palette roles, and palette changes while the app is open.
+The display matrix covers all five tabs and the color and font dialogs at 100–200% scaling on 720p, 900p, 1080p and 4K virtual screens. It uses Fusion and Windows Qt styles with three DejaVu font families, ANSI and ISO keyboards, representative Breeze Light, Breeze Dark and Gruvbox palette roles, and palette changes while the app is open.
 
 X11 checks exercised local key, mouse and wheel preview with focus transfer, the no-device dialog, live hex edits, and repeated hide, restore and Quit through an XEmbed tray host. A headless Sway session with a test StatusNotifierWatcher exercised registration, activation, the exported menu and Quit. Native Plasma on Bazzite, other desktop shells, physical evdev devices and the OBS application remain hands-on checks.
 

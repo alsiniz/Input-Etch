@@ -663,6 +663,40 @@ private:
     int columns_ = 0;
 };
 
+template<class Picker>
+static int execPicker(Picker &picker) {
+    const auto *screen = picker.parentWidget()->screen();
+    if (!screen) return picker.exec();
+    picker.ensurePolished();
+    const auto limit = screen->availableGeometry().size() - QSize(22, 52);
+    const auto preferred = picker.sizeHint().expandedTo(picker.minimumSizeHint());
+    if (preferred.width() <= limit.width() && preferred.height() <= limit.height())
+        return picker.exec();
+
+    // Keep the native Qt controls usable on screens smaller than the picker.
+    picker.setOption(Picker::DontUseNativeDialog);
+    picker.setOption(Picker::NoButtons);
+    QDialog frame(picker.parentWidget());
+    frame.setWindowTitle(picker.windowTitle());
+    auto *layout = new QVBoxLayout(&frame);
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    layout->addWidget(scroll);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    QObject::connect(&picker, &QDialog::finished, &frame, &QDialog::done);
+    picker.setParent(scroll, Qt::Widget);
+    scroll->setWidget(&picker);
+    const auto bar = frame.style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    frame.resize((preferred + QSize(bar + 28, 48)).boundedTo(limit));
+    const int result = frame.exec();
+    scroll->takeWidget();
+    return result;
+}
+
 class CaptureButton final : public QPushButton {
 public:
     using QPushButton::QPushButton;
@@ -839,6 +873,33 @@ public:
                         << "font" << QFontInfo(font()).family() << QFontInfo(font()).pointSizeF()
                         << "style" << style()->objectName() << "canvas" << palette().base().color().name();
                 });
+            });
+        }
+        if (qEnvironmentVariableIsSet("INPUTETCH_SMOKE_PICKERS")) {
+            QTimer::singleShot(900, this, [this] {
+                const auto check = [](auto &picker) {
+                    bool fits = false;
+                    QTimer::singleShot(30, &picker, [&fits] {
+                        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                        if (!dialog) { QApplication::exit(2); return; }
+                        const auto room = dialog->screen()->availableGeometry().size();
+                        fits = dialog->width() <= room.width() && dialog->height() <= room.height();
+                        dialog->reject();
+                    });
+                    execPicker(picker);
+                    if (!fits) {
+                        qWarning() << "Picker exceeds the screen" << picker.windowTitle();
+                        QApplication::exit(2);
+                    }
+                    return fits;
+                };
+                QColorDialog color(Qt::white, this);
+                color.setWindowTitle(tr("Color picker"));
+                color.setOption(QColorDialog::ShowAlphaChannel);
+                if (!check(color)) return;
+                QFontDialog font(QApplication::font(), this);
+                font.setWindowTitle(tr("Label font"));
+                check(font);
             });
         }
     }
@@ -1128,7 +1189,7 @@ private:
                 if (chosen.isValid())
                     store(chosen.name(QColor::HexRgb) + QString("%1").arg(chosen.alpha(), 2, 16, QLatin1Char('0')));
             });
-            if (dialog.exec() != QDialog::Accepted) store(old);
+            if (execPicker(dialog) != QDialog::Accepted) store(old);
         });
         return value;
     }
@@ -1458,11 +1519,12 @@ private:
         font_ = new QPushButton;
         geometry->addRow(tr("Label font"), font_);
         connect(font_, &QPushButton::clicked, this, [this] {
-            bool accepted = false;
             QFont old(config_.value("font_family").toString());
             old.setStyleName(config_.value("font_style").toString());
-            const auto picked = QFontDialog::getFont(&accepted, old, this, tr("Label font"));
-            if (accepted) {
+            QFontDialog dialog(old, this);
+            dialog.setWindowTitle(tr("Label font"));
+            if (execPicker(dialog) == QDialog::Accepted) {
+                const auto picked = dialog.selectedFont();
                 set("font_family", picked.family());
                 set("font_style", picked.styleName());
             }
