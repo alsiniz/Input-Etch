@@ -154,19 +154,28 @@ impl App {
             "devices": self.devices,
             "session": self.session,
             "keyboard_catalog": keys::catalog(self.config.key_layout == 1),
-            "keyboard_layout": if self.config.custom_layout { layout::keys(&self.config) } else { Vec::new() },
+            "keyboard_layout": layout::grid_keys(&self.config),
         });
         self.ui_buffer = CString::new(data.to_string()).unwrap_or_default();
         self.ui_buffer.as_ptr()
     }
 
     fn place(&mut self) {
-        if let Some(overlay) = self.overlay.as_mut()
-            && let Err(err) = overlay.configure(&self.config, self.scene.size())
-        {
-            self.overlay_failed(err);
+        let visible = self.capture_ready && self.config.desktop;
+        if !visible {
+            self.desktop = None;
         }
-        self.desktop_view.dirty = true;
+        if let Some(overlay) = &mut self.overlay {
+            let result = if visible {
+                overlay.configure(&self.config, self.scene.size())
+            } else {
+                overlay.clear()
+            };
+            if let Err(err) = result {
+                self.overlay_failed(err);
+            }
+        }
+        self.desktop_view.dirty = visible;
     }
 
     fn overlay_failed(&mut self, message: String) {
@@ -242,7 +251,9 @@ impl App {
         if self.capture.is_some() {
             return;
         }
-        if self.session == 2 || self.session == 3 {
+        if self.config.devices.is_empty() {
+            self.capture_message = "No input devices selected. Select at least one keyboard or mouse in the Capture tab before starting.".into();
+        } else if self.session == 2 || self.session == 3 {
             self.capture_message =
                 "Capture unavailable while the session is locked, inactive or being checked."
                     .into();
@@ -252,6 +263,8 @@ impl App {
             self.refresh_devices();
             match Capture::start(&self.devices, &self.config, self.wake_tx.clone()) {
                 Ok(capture) => {
+                    self.demo.clear();
+                    self.preview_view.dirty = true;
                     self.capture = Some(capture);
                     self.capture_message = "Opening selected input devices…".into();
                 }
@@ -263,7 +276,10 @@ impl App {
 
     fn pause(&mut self, message: &str) {
         self.capture_ready = false;
-        self.capture = None;
+        let capture = self.capture.take();
+        self.place();
+        drop(capture);
+        self.demo.clear();
         self.state.clear();
         self.capture_message = message.into();
         self.obs_view.reset(self.state.revision());
@@ -271,7 +287,6 @@ impl App {
         self.desktop_view.reset(self.state.revision());
         self.preview_view.dirty = true;
         self.notify_obs();
-        self.paint_desktop(&[], true);
         self.changed();
     }
 
@@ -304,6 +319,10 @@ impl App {
             }
             if opened {
                 self.capture_ready = true;
+                self.place();
+                if !self.capture_ready {
+                    return;
+                }
                 self.capture_message =
                     "Capture active · selected keyboard and mouse controls".into();
                 self.notify_obs();
@@ -351,7 +370,7 @@ impl App {
             _ => self.config.patch(key, value),
         };
         let updated = match updated {
-            Ok(updated) if updated != self.config => updated,
+            Ok(updated) if updated != self.config || key == "reset" => updated,
             Ok(_) => return,
             Err(err) => {
                 self.config_warning = err;
@@ -393,6 +412,9 @@ impl App {
                 | "side_back"
                 | "side_forward"
                 | "rotate"
+                | "close_to_tray"
+                | "randomize_fill"
+                | "active_palette"
         ) {
             self.scene = Scene::new(&self.config, &self.fonts);
             self.svg = self.scene.svg().into();
@@ -406,7 +428,7 @@ impl App {
             || old.anchor != self.config.anchor
             || old.offset_x != self.config.offset_x
             || old.offset_y != self.config.offset_y
-            || self.desktop.is_none()
+            || old_geometry != self.geometry
         {
             if !self.config.desktop {
                 self.desktop_view.reset(self.state.revision());
@@ -452,16 +474,11 @@ impl App {
         }
     }
 
-    fn paint_desktop(&mut self, states: &[Visual], safety: bool) {
+    fn paint_desktop(&mut self, states: &[Visual]) {
         let Some(overlay) = &mut self.overlay else {
             return;
         };
-        let size = if safety {
-            overlay.current_size()
-        } else {
-            overlay.ready_size()
-        };
-        let Some((w, h)) = size else {
+        let Some((w, h)) = overlay.ready_size() else {
             return;
         };
         if self.desktop.as_ref().is_none_or(|(old, _)| *old != (w, h)) {
@@ -471,7 +488,7 @@ impl App {
             .desktop
             .as_mut()
             .ok_or_else(|| "Desktop scene exceeds the raster size limit.".to_string())
-            .and_then(|(_, raster)| overlay.present(raster.frame(states), safety));
+            .and_then(|(_, raster)| overlay.present(raster.frame(states)));
         if let Err(e) = result {
             self.overlay_failed(e);
         }
@@ -492,7 +509,7 @@ impl App {
             let fps = self.config.desktop_fps;
             if self.desktop_view.due(now, fps, self.state.revision()) == Some(Duration::ZERO) {
                 let states = self.desktop_view.present(&self.state, now, true);
-                self.paint_desktop(&states, false);
+                self.paint_desktop(&states);
             }
             if self
                 .overlay
@@ -555,7 +572,7 @@ impl App {
         }
 
         let mut revision = self.state.revision();
-        if self.config.desktop && self.overlay.is_some() {
+        if self.capture_ready && self.config.desktop && self.overlay.is_some() {
             revision = revision.min(self.desktop_view.revision);
         }
         if self.obs.is_some() {
@@ -570,11 +587,14 @@ impl App {
     }
 
     fn demo(&mut self, code: u16, down: bool) {
+        if code == 0 {
+            self.demo.clear();
+            return;
+        }
         if self.capture.is_some() {
             return;
         }
         match code {
-            0 => self.demo.clear(),
             1003 | 1004 if down => self.demo.wheel(code == 1003, Instant::now(), &self.config),
             1000..=1002 | 1005..=1006 => {
                 let raw = match code {
@@ -608,6 +628,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(overlay) = &mut self.overlay {
+            let _ = overlay.clear();
+        }
         self.capture = None;
     }
 }
@@ -701,7 +724,7 @@ fn app_call<T>(app: *mut App, default: T, run: impl FnOnce(&mut App) -> T) -> T 
     match result {
         Ok(result) => result,
         Err(_) => {
-            eprintln!("InputEtch stopped after an unexpected internal error.");
+            eprintln!("Input Etch stopped after an unexpected internal error.");
             std::process::abort();
         }
     }
@@ -712,7 +735,7 @@ extern "C" fn inputetch_create() -> *mut App {
     match catch_unwind(App::new) {
         Ok(Ok(app)) => Box::into_raw(Box::new(app)),
         Ok(Err(error)) => {
-            eprintln!("InputEtch initialization failed: {error}");
+            eprintln!("Input Etch initialization failed: {error}");
             std::ptr::null_mut()
         }
         Err(_) => std::ptr::null_mut(),
@@ -783,10 +806,12 @@ extern "C" fn inputetch_snap(app: *mut App, key: u16, x: f32, y: f32) -> SnapPoi
         valid: false,
     };
     app_call(app, empty(), |app| {
-        layout::snap(&layout::keys(&app.config), key, x, y).map_or_else(empty, |point| SnapPoint {
-            x: i32::from(point.x),
-            y: i32::from(point.y),
-            valid: true,
+        layout::snap(&layout::grid_keys(&app.config), key, x, y).map_or_else(empty, |point| {
+            SnapPoint {
+                x: i32::from(point.x),
+                y: i32::from(point.y),
+                valid: true,
+            }
         })
     })
 }
@@ -799,6 +824,31 @@ extern "C" fn inputetch_session(app: *mut App, session: u8) {
 extern "C" fn inputetch_tick(app: *mut App, w: u32, h: u32) -> i32 {
     app_call(app, NO_UPDATE, |a| a.tick(w, h))
 }
+#[unsafe(no_mangle)]
+extern "C" fn inputetch_icon(pixels: *mut u8, side: u32) -> bool {
+    use resvg::{
+        tiny_skia::{PixmapMut, Transform},
+        usvg,
+    };
+    if pixels.is_null() || !(16..=256).contains(&side) {
+        return false;
+    }
+    // Qt owns a premultiplied RGBA image with a tightly packed 4-byte stride.
+    let storage =
+        unsafe { std::slice::from_raw_parts_mut(pixels, side as usize * side as usize * 4) };
+    storage.fill(0);
+    let logo = include_str!("../assets/input-etch-logo.svg");
+    let Ok(tree) = usvg::Tree::from_str(logo, &usvg::Options::default()) else {
+        return false;
+    };
+    let Some(mut image) = PixmapMut::from_bytes(storage, side, side) else {
+        return false;
+    };
+    let scale = side as f32 / tree.size().width();
+    resvg::render(&tree, Transform::from_scale(scale, scale), &mut image);
+    true
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn inputetch_demo(app: *mut App, code: u16, down: bool) {
     app_call(app, (), |a| a.demo(code, down));

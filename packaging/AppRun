@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-export INPUTETCH_ICON="$app_dir/io.github.alsiniz.InputEtch.svg"
 
 # Plasma already ships a coordinated Qt runtime, QPA, and theme/style plugins.
 # Keep its normal plugin lookup when the app can link against that runtime.

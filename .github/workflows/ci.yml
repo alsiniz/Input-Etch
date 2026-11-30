@@ -28,11 +28,11 @@ jobs:
       - name: Verify bundled Qt startup and OBS page
         run: |
           (cd dist && sha256sum -c SHA256SUMS)
-          python3 tests/appimage_smoke.py dist/InputEtch-*-x86_64.AppImage
-          tests/ui_matrix.sh dist/InputEtch-*-x86_64.AppImage
+          python3 tests/appimage_smoke.py dist/Input-Etch-*-x86_64.AppImage
+          tests/ui_matrix.sh dist/Input-Etch-*-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
-          name: InputEtch-x86_64-test-build
+          name: Input-Etch-x86_64-test-build
           path: dist/*
           if-no-files-found: error
   dependencies:

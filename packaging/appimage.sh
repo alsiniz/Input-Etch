@@ -9,7 +9,7 @@ dist="${1:-$root/dist}"
 [[ $dist == /* ]] || dist="$root/$dist"
 app_id=io.github.alsiniz.InputEtch
 app_version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-appimage="InputEtch-$app_version-x86_64.AppImage"
+appimage="Input-Etch-$app_version-x86_64.AppImage"
 qt_plugins=$(pkg-config --variable=libdir Qt6Core)/qt6/plugins
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
     SOURCE_DATE_EPOCH=$(git -c safe.directory="$root" log -1 --format=%ct)
@@ -28,7 +28,7 @@ install -m755 packaging/AppRun "$deploy/AppRun"
 install -m755 target/release/inputetch "$deploy/usr/bin/inputetch"
 install -m755 target/release/inputetch "$deploy/usr/host/inputetch"
 install -m644 "packaging/$app_id.desktop" "$deploy/"
-install -m644 "packaging/$app_id.svg" "$deploy/"
+install -m644 assets/input-etch-logo.svg "$deploy/$app_id.svg"
 install -m644 "packaging/$app_id.metainfo.xml" "$deploy/usr/share/metainfo/$app_id.appdata.xml"
 ln -s "$app_id.svg" "$deploy/.DirIcon"
 install -m644 LICENSE assets/fonts/LICENSE-DejaVu.txt packaging/LICENSE-AppImage-runtime.txt "$deploy/usr/share/licenses/"
@@ -106,9 +106,9 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --runtime-file "$runtime" \
     --mksquashfs-opt -processors --mksquashfs-opt 2 "$deploy" "$dist/$appimage"
 
 # Source as checked out, including tracked build scripts, notices and Cargo.lock.
-git -c safe.directory="$root" archive --format=tar --prefix="InputEtch-$app_version/" HEAD |
-    gzip -n > "$dist/InputEtch-$app_version-source.tar.gz"
+git -c safe.directory="$root" archive --format=tar --prefix="Input-Etch-$app_version/" HEAD |
+    gzip -n > "$dist/Input-Etch-$app_version-source.tar.gz"
 (
     cd "$dist"
-    sha256sum "$appimage" "InputEtch-$app_version-source.tar.gz" debian-source-packages.tsv > SHA256SUMS
+    sha256sum "$appimage" "Input-Etch-$app_version-source.tar.gz" debian-source-packages.tsv > SHA256SUMS
 )

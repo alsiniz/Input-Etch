@@ -18,7 +18,7 @@ cd dist
 sha256sum -c SHA256SUMS
 profile=$(mktemp -d)
 XDG_CONFIG_HOME="$profile" QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1 \
-  ./InputEtch-0.2.0-x86_64.AppImage --smoke-test
+  ./Input-Etch-0.3.0-x86_64.AppImage --smoke-test
 ```
 
 The smoke mode exercises the settings UI and simulated inputs, then exits. It keeps capture paused. For packaged functionality tests, launch in a graphical session with the configuration isolated from normal use.

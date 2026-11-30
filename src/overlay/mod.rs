@@ -61,6 +61,13 @@ impl Overlay {
         }
     }
 
+    pub fn clear(&mut self) -> Result<(), String> {
+        match self {
+            Self::Wayland(o) => o.clear(),
+            Self::X11(o) => o.clear(),
+        }
+    }
+
     pub fn ready_size(&self) -> Option<(u32, u32)> {
         match self {
             Self::Wayland(o) => o.ready_size(),
@@ -68,9 +75,9 @@ impl Overlay {
         }
     }
 
-    pub fn present(&mut self, pixmap: &Pixmap, safety: bool) -> Result<(), String> {
+    pub fn present(&mut self, pixmap: &Pixmap) -> Result<(), String> {
         match self {
-            Self::Wayland(o) => o.present(pixmap, safety),
+            Self::Wayland(o) => o.present(pixmap),
             Self::X11(o) => o.present(pixmap),
         }
     }

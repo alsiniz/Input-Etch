@@ -21,6 +21,7 @@ fn synthetic_soak() {
     let desktop = app.overlay.is_some();
     app.update("obs_port", port.into());
     app.update("obs", true.into());
+    app.update("randomize_fill", true.into());
     assert!(app.obs.is_some());
     let token = app.config.token.clone();
     let cycle_done = Arc::new(AtomicUsize::new(0));
@@ -88,7 +89,14 @@ fn synthetic_soak() {
                     app.update("desktop", true.into());
                 }
                 app.pause("Synthetic pause");
+                assert!(
+                    app.overlay
+                        .as_ref()
+                        .and_then(Overlay::current_size)
+                        .is_none()
+                );
                 app.capture_ready = true;
+                app.place();
                 app.notify_obs();
             }
             if second.is_multiple_of(30) {
@@ -164,6 +172,7 @@ fn presentation_rates() {
     app.update("obs", true.into());
     assert!(app.obs.is_some());
     app.capture_ready = true;
+    app.place();
 
     for rate in [30, 60, 1, 144] {
         app.update("desktop_fps", json!(rate));

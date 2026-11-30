@@ -1,11 +1,11 @@
 [package]
 name = "inputetch"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"
 description = "Live keyboard and mouse overlays for Linux and OBS"
-repository = "https://github.com/alsiniz/InputEtch"
+repository = "https://github.com/alsiniz/Input-Etch"
 publish = false
 
 [dependencies]

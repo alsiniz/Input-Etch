@@ -37,6 +37,7 @@ pub struct Scene {
     h: f32,
     scale: f32,
     opacity: u8,
+    fixed_fill: String,
     parts: Vec<Part>,
 }
 
@@ -118,7 +119,7 @@ impl Scene {
                     h: extent(p.h),
                 };
                 let notch = if key.notched {
-                    keys::enter_notch(code, true, p.w) * size
+                    keys::enter_notch(code, true, p.w) * step
                 } else {
                     0.
                 };
@@ -156,6 +157,7 @@ impl Scene {
                         &path,
                         [&c.inactive_fill, &c.inactive_stroke, &c.inactive_text],
                         c,
+                        false,
                     ),
                     active: keycap(
                         rect,
@@ -163,6 +165,7 @@ impl Scene {
                         &path,
                         [&c.active_fill, &c.active_stroke, &c.active_text],
                         c,
+                        true,
                     ),
                 });
             }
@@ -172,11 +175,13 @@ impl Scene {
             && let Ok(doc) = roxmltree::Document::parse(MOUSE)
         {
             let scale = f32::from(c.mouse_scale) * size / 4200.;
+            let outline = f32::from(c.outline);
+            let margin = (outline / 2. - 6. * scale).max(0.);
             let rect = keys::Position {
                 x: 0.,
                 y: 0.,
-                w: 104. * scale,
-                h: 142. * scale,
+                w: 104. * scale + 2. * margin,
+                h: 142. * scale + 2. * margin,
             };
             for (i, region) in REGIONS.iter().enumerate() {
                 if i > 0 && c.mouse_actions & (1 << (i - 1)) == 0 {
@@ -192,12 +197,12 @@ impl Scene {
                 let stroke = if matches!(i, 4 | 5) {
                     0.
                 } else {
-                    (f32::from(c.outline) * 0.75).min(3.)
+                    outline / scale
                 };
-                let paint = |fill: &str, line: &str| {
+                let paint = |fill: &str, line: &str, active: bool| {
                     format!(
-                        r#"<path transform="scale({scale:.5})" d="{d}" {} {} stroke-width="{stroke}" stroke-linejoin="round"/>"#,
-                        color("fill", fill),
+                        r#"<path transform="translate({margin} {margin}) scale({scale})" d="{d}" {} {} stroke-width="{stroke}" stroke-linejoin="round"/>"#,
+                        fill_color(fill, active),
                         color("stroke", line),
                     )
                 };
@@ -208,14 +213,15 @@ impl Scene {
                         if i == 4 || i == 5 {
                             &c.inactive_stroke
                         } else {
-                            &c.mouse_base
+                            &c.inactive_fill
                         },
                         &c.inactive_stroke,
+                        false,
                     ),
                     active: if i == 0 {
                         String::new()
                     } else {
-                        paint(&c.mouse_active, &c.active_stroke)
+                        paint(&c.active_fill, &c.active_stroke, true)
                     },
                 });
             }
@@ -268,6 +274,7 @@ impl Scene {
             h,
             scale: (f32::from(c.scale) / 100.).min(3072. / w).min(1728. / h),
             opacity: c.opacity,
+            fixed_fill: fill_color(&c.active_fill, true),
             parts,
         }
     }
@@ -319,36 +326,33 @@ impl Scene {
             let py = (y * scale).floor();
             let tx = x * scale - px;
             let ty = y * scale - py;
-            let render = |body: &str| -> Option<Pixmap> {
-                let svg = format!("{}{body}</svg>", svg_open(w, h));
-                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
-                let mut pix = Pixmap::new(
-                    (w * scale + tx).ceil() as u32,
-                    (h * scale + ty).ceil() as u32,
-                )?;
-                resvg::render(
-                    &tree,
-                    Transform::from_row(scale, 0., 0., scale, tx, ty),
-                    &mut pix.as_mut(),
-                );
-                Some(pix)
+            let region = Region {
+                w,
+                h,
+                width: (w * scale + tx).ceil() as u32,
+                height: (h * scale + ty).ceil() as u32,
+                transform: Transform::from_row(scale, 0., 0., scale, tx, ty),
             };
             layers.push(Layer {
                 id: part.id,
                 x: px as i32,
                 y: py as i32,
-                idle: render(&part.idle)?,
+                idle: region.render(&part.idle)?,
                 active: if part.id.is_some() {
-                    Some(render(&part.active)?)
+                    Some(region.render(&part.active)?)
                 } else {
                     None
                 },
+                region,
+                markup: part.active.clone(),
+                tinted: None,
             });
         }
         Some(Raster {
             layers,
             canvas: Pixmap::new(width, height)?,
             opacity: self.opacity,
+            fixed_fill: self.fixed_fill.clone(),
         })
     }
 }
@@ -367,17 +371,37 @@ fn color(prop: &str, rgba: &str) -> String {
     let a = f32::from(u8::from_str_radix(&rgba[7..], 16).unwrap_or(255)) / 255.;
     format!(r#"{prop}="{}" {prop}-opacity="{a:.5}""#, &rgba[..7])
 }
-fn keycap(rect: keys::Position, notch: f32, glyph: &str, colors: [&str; 3], c: &Config) -> String {
+fn fill_color(rgba: &str, active: bool) -> String {
+    let fill = color("fill", rgba);
+    if active {
+        format!(r#"data-active-fill="1" {fill}"#)
+    } else {
+        fill
+    }
+}
+
+fn keycap(
+    rect: keys::Position,
+    notch: f32,
+    glyph: &str,
+    colors: [&str; 3],
+    c: &Config,
+    active: bool,
+) -> String {
     let border = f32::from(c.outline).min(rect.w.min(rect.h) / 2.);
     let radius = f32::from(c.key_radius).min(rect.w.min(rect.h) / 2.);
     let paint = format!(
         "{} {} stroke-width=\"{border}\"",
-        color("fill", colors[0]),
+        fill_color(colors[0], active),
         color("stroke", colors[1])
     );
     let inset = border / 2.;
     let shape = if notch > 0. {
-        let (right, bottom, middle) = (rect.w - inset, rect.h - inset, rect.h / 2.);
+        let (right, bottom, middle) = (
+            rect.w - inset,
+            rect.h - inset,
+            f32::from(c.key_size) - inset,
+        );
         let path = rounded_polygon(
             &[
                 (inset, inset),
@@ -403,18 +427,22 @@ fn keycap(rect: keys::Position, notch: f32, glyph: &str, colors: [&str; 3], c: &
 fn rounded_polygon(points: &[(f32, f32)], radius: f32) -> String {
     let mut path = String::new();
     for (i, &(x, y)) in points.iter().enumerate() {
+        let prev = points[(i + points.len() - 1) % points.len()];
+        let next = points[(i + 1) % points.len()];
+        let length = |(a, b): (f32, f32)| (a - x).abs() + (b - y).abs();
+        let r = radius.min(length(prev) / 2.).min(length(next) / 2.);
         let offset = |(a, b): (f32, f32)| {
-            let size = (a - x).abs() + (b - y).abs();
-            let fraction = (radius / size.max(f32::EPSILON)).min(0.5);
+            let fraction = r / length((a, b)).max(f32::EPSILON);
             (x + (a - x) * fraction, y + (b - y) * fraction)
         };
-        let (ax, ay) = offset(points[(i + points.len() - 1) % points.len()]);
-        let (bx, by) = offset(points[(i + 1) % points.len()]);
+        let (ax, ay) = offset(prev);
+        let (bx, by) = offset(next);
+        let sweep = u8::from((x - prev.0) * (next.1 - y) - (y - prev.1) * (next.0 - x) > 0.);
         let command = if i == 0 { 'M' } else { 'L' };
-        let _ = write!(
-            path,
-            "{command}{ax:.3} {ay:.3}Q{x:.3} {y:.3} {bx:.3} {by:.3}"
-        );
+        let _ = write!(path, "{command}{ax:.3} {ay:.3}");
+        if r > 0. {
+            let _ = write!(path, "A{r:.3} {r:.3} 0 0 {sweep} {bx:.3} {by:.3}");
+        }
     }
     path.push('Z');
     path
@@ -517,17 +545,39 @@ impl PathSink for GlyphPath {
     }
 }
 
+struct Region {
+    w: f32,
+    h: f32,
+    width: u32,
+    height: u32,
+    transform: Transform,
+}
+
+impl Region {
+    fn render(&self, body: &str) -> Option<Pixmap> {
+        let svg = format!("{}{body}</svg>", svg_open(self.w, self.h));
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+        let mut pixmap = Pixmap::new(self.width, self.height)?;
+        resvg::render(&tree, self.transform, &mut pixmap.as_mut());
+        Some(pixmap)
+    }
+}
+
 struct Layer {
     id: Option<u16>,
     x: i32,
     y: i32,
     idle: Pixmap,
     active: Option<Pixmap>,
+    region: Region,
+    markup: String,
+    tinted: Option<([u8; 4], Pixmap)>,
 }
 pub struct Raster {
     layers: Vec<Layer>,
     canvas: Pixmap,
     opacity: u8,
+    fixed_fill: String,
 }
 impl Raster {
     pub fn pixels(&self) -> &Pixmap {
@@ -535,11 +585,12 @@ impl Raster {
     }
     pub fn frame(&mut self, states: &[Visual]) -> &Pixmap {
         self.canvas.fill(Color::TRANSPARENT);
-        for layer in &self.layers {
-            let level = layer
+        for layer in &mut self.layers {
+            let state = layer
                 .id
                 .and_then(|id| states.binary_search_by_key(&id, |v| v.id).ok())
-                .map_or(0., |i| if states[i].flash { 1. } else { states[i].level });
+                .map(|i| states[i]);
+            let level = state.map_or(0., |v| if v.flash { 1. } else { v.level });
             if level < 1. {
                 self.canvas.draw_pixmap(
                     layer.x,
@@ -553,7 +604,27 @@ impl Raster {
                     None,
                 );
             }
-            if let Some(active) = &layer.active
+            let tint = state.and_then(|v| v.fill);
+            if let Some(fill @ [r, g, b, a]) = tint
+                && level > 0.
+                && layer
+                    .tinted
+                    .as_ref()
+                    .is_none_or(|(previous, _)| *previous != fill)
+            {
+                let rgba = format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
+                let markup = layer
+                    .markup
+                    .replacen(&self.fixed_fill, &fill_color(&rgba, true), 1);
+                layer.tinted = layer.region.render(&markup).map(|pixmap| (fill, pixmap));
+            }
+            let active = layer
+                .tinted
+                .as_ref()
+                .filter(|(fill, _)| Some(*fill) == tint)
+                .map(|(_, pixmap)| pixmap)
+                .or(layer.active.as_ref());
+            if let Some(active) = active
                 && level > 0.
             {
                 self.canvas.draw_pixmap(
@@ -581,6 +652,59 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mouse_scale_preserves_strokes_and_active_fill_uses_the_same_svg() {
+        for mouse_scale in [25, 50, 100, 200] {
+            let config = Config {
+                mouse_scale,
+                ..Config::default()
+            };
+            let scene = Scene::new(&config, &fontdb::Database::new());
+            let svg = scene.svg();
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let path = |id| {
+                doc.descendants()
+                    .find(|node| node.attribute("id") == Some(id))
+                    .unwrap()
+                    .first_element_child()
+                    .unwrap()
+            };
+            let key = path("a17");
+            let mouse = path("a1000");
+            assert_eq!(key.attribute("fill"), mouse.attribute("fill"));
+            assert_eq!(key.attribute("data-active-fill"), Some("1"));
+            assert_eq!(mouse.attribute("data-active-fill"), Some("1"));
+            let weight: f32 = mouse.attribute("stroke-width").unwrap().parse().unwrap();
+            assert!(
+                (weight * f32::from(mouse_scale) / 100. - f32::from(config.outline)).abs() < 0.0001
+            );
+            let mut raster = scene.raster(scene.size().0, scene.size().1).unwrap();
+            let state = |id| Visual {
+                id,
+                level: 1.,
+                wait_ms: 0,
+                fade_ms: 0,
+                flash: false,
+                fill: Some([9, 23, 201, 255]),
+            };
+            raster.frame(&[state(17), state(1000)]);
+            for part in [17, 1000] {
+                let layer = raster
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == Some(part))
+                    .unwrap();
+                let (_, tinted) = layer.tinted.as_ref().unwrap();
+                assert!(
+                    tinted
+                        .data()
+                        .chunks_exact(4)
+                        .any(|pixel| pixel == [9, 23, 201, 255])
+                );
+            }
+        }
+    }
+
     #[test]
     fn bundled_font_draws_vector_key_labels() {
         let scene = Scene::new(&Config::default(), &fontdb::Database::new());
@@ -685,6 +809,7 @@ mod tests {
                         wait_ms: 0,
                         fade_ms: 0,
                         flash: false,
+                        fill: None,
                     }]);
                     assert_ne!(idle, frame.data());
                     assert!(

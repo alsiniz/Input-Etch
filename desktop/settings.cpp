@@ -21,6 +21,7 @@ void inputetch_set(App *, const char *, const char *);
 void inputetch_session(App *, uint8_t);
 int inputetch_tick(App *, uint32_t, uint32_t);
 void inputetch_demo(App *, uint16_t, bool);
+bool inputetch_icon(uchar *, uint32_t);
 uint64_t inputetch_ui_revision(App *);
 const char *inputetch_view(App *);
 PreviewFrame inputetch_preview(App *);
@@ -122,7 +123,6 @@ static int physical(QKeyEvent *event) {
 
 class Preview final : public QFrame {
 public:
-    std::function<void(int, bool)> demo;
     std::function<void()> resized;
 
     Preview() {
@@ -130,8 +130,7 @@ public:
         setMinimumHeight(88);
         setMaximumHeight(220);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        setFocusPolicy(Qt::StrongFocus);
-        setAccessibleName(tr("Overlay preview. Focus here to test selected keyboard controls."));
+        setAccessibleName(tr("Live overlay preview"));
     }
     QSize sizeHint() const override { return {360, 146}; }
     void updateFrame(PreviewFrame frame) {
@@ -157,27 +156,6 @@ protected:
             const auto size = image_.deviceIndependentSize();
             p.drawImage(QPointF((width()-size.width())/2, (height()-size.height())/2), image_);
         }
-        if (hasFocus()) {
-            QStyleOptionFocusRect outline;
-            outline.initFrom(this);
-            outline.rect = contentsRect().adjusted(2, 2, -2, -2);
-            style()->drawPrimitive(QStyle::PE_FrameFocusRect, &outline, &p, this);
-        }
-    }
-    void keyPressEvent(QKeyEvent *event) override {
-        if (const auto id = physical(event); demo && id && !event->isAutoRepeat()) demo(id, true);
-    }
-    void keyReleaseEvent(QKeyEvent *event) override {
-        if (const auto id = physical(event); demo && id && !event->isAutoRepeat()) demo(id, false);
-    }
-    void focusOutEvent(QFocusEvent *event) override {
-        if (demo) demo(0, false);
-        QFrame::focusOutEvent(event);
-        update();
-    }
-    void focusInEvent(QFocusEvent *event) override {
-        QFrame::focusInEvent(event);
-        update();
     }
     void resizeEvent(QResizeEvent *event) override {
         QFrame::resizeEvent(event);
@@ -252,60 +230,107 @@ public:
     std::function<void(int)> choose;
     std::function<SnapPoint(int, QPointF)> snap;
     std::function<void(int, SnapPoint)> move;
-    std::function<QPointF(QPointF)> pan;
-    std::function<void()> metricsChanged;
-
     explicit KeyboardDiagram(bool editor = false) : editor_(editor) {
         setAccessibleName(editor ? tr("Custom overlay layout. Use arrow keys to move the selected key.")
             : tr("Physical keyboard diagram. A searchable key list is below."));
         if (editor_) setFocusPolicy(Qt::StrongFocus);
         setMouseTracking(true);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        if (editor_) setMinimumHeight(210);
     }
 
     void setKeys(QVector<KeyCap> keys) {
-        keys_ = std::move(keys);
-        bounds_ = {};
-        for (const auto &key : keys_) bounds_ = bounds_.united(key.units);
-        if (bounds_.isEmpty()) bounds_ = {0, 0, 7, 3};
-        if (editor_) bounds_ = bounds_.adjusted(-3, -2, 6, 4);
-    }
-
-    void fit(int viewportWidth) {
-        const double minUnit = qMax(37., fontMetrics().height() * 1.95);
-        step_ = qBound(minUnit, (viewportWidth - 10.) / bounds_.width(), qMax(minUnit, 57.));
-        resize(qCeil(bounds_.width() * step_) + 10, qCeil(bounds_.height() * step_) + 10);
-        update();
+        const bool holdView = editor_ && viewAdjusted_ && !original_.isEmpty() && !keys.isEmpty();
+        const auto anchor = toUnits({});
+        const auto oldStep = step_;
+        original_ = std::move(keys);
+        arrange();
+        if (holdView) {
+            zoom_ *= oldStep / step_;
+            fit();
+            translation_ -= toPixels(anchor);
+        }
     }
 
     void setCurrent(int id) { current_ = id; update(); }
     void setSpacingFraction(double spacing) { spacing_ = spacing; update(); }
+    void resetView() {
+        viewAdjusted_ = false;
+        zoom_ = 1.;
+        translation_ = {};
+        fit();
+    }
     bool labelsFit() const {
         return std::all_of(keys_.cbegin(), keys_.cend(), [this](const KeyCap &key) { return fitLabel(key).fits; });
     }
-
-    QSize sizeHint() const override { return size(); }
+    bool hasHeightForWidth() const override { return !editor_; }
+    int heightForWidth(int width) const override {
+        if (editor_) return 280;
+        const auto unit = qBound(10., (width - 10.) / (split(width) ? 15. : 23.), 56.);
+        return qCeil(unit * (split(width) ? 12. : 6.5)) + 10;
+    }
+    QSize sizeHint() const override { return {720, heightForWidth(width())}; }
+    QSize minimumSizeHint() const override { return {180, editor_ ? 210 : 80}; }
 
 protected:
     void changeEvent(QEvent *event) override {
         QWidget::changeEvent(event);
-        if ((event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) && metricsChanged)
-            metricsChanged();
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+            updateGeometry();
+            arrange();
+        } else if (event->type() == QEvent::PaletteChange) {
+            update();
+        }
+    }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        arrange();
+    }
+
+    void leaveEvent(QEvent *event) override {
+        QWidget::leaveEvent(event);
+        hovered_ = 0;
+        update();
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        if (!editor_) { QWidget::wheelEvent(event); return; }
+        const auto angle = event->angleDelta().y();
+        const auto pixels = event->pixelDelta().y();
+        if (angle == 0 && pixels == 0) { event->ignore(); return; }
+        if (grabbed_) { event->accept(); return; }
+        viewAdjusted_ = true;
+        const auto at = toUnits(event->position());
+        zoom_ = qBound(0.45, zoom_ * std::pow(1.17, angle ? angle / 120. : pixels / 40.), 12.);
+        fit();
+        translation_ += event->position() - toPixels(at);
+        update();
+        event->accept();
     }
 
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         if (editor_) {
-            p.fillRect(rect(), palette().base());
-            p.setPen(QPen(palette().color(QPalette::Mid), 1, Qt::DotLine));
-            for (int x = qCeil(bounds_.left()); x <= qFloor(bounds_.right()); ++x) {
-                const auto line = toPixels(QPointF(x, 0)).x();
-                p.drawLine(QPointF(line, 0), QPointF(line, height()));
+            const auto canvas = palette().color(QPalette::Base);
+            const auto edge = readable(canvas, {palette().color(QPalette::Text), palette().color(QPalette::WindowText)}, 3.);
+            p.fillRect(rect(), canvas);
+            p.setPen(QPen(blend(canvas, edge, 0.33), 1, Qt::DotLine));
+            const auto first = toUnits({});
+            const auto last = toUnits(QPointF(width(), height()));
+            if (step_ >= 6.) {
+                for (int x = qCeil(first.x()); x <= qFloor(last.x()); ++x) {
+                    const auto line = toPixels(QPointF(x, 0)).x();
+                    p.drawLine(QPointF(line, 0), QPointF(line, height()));
+                }
+                for (int y = qCeil(first.y()); y <= qFloor(last.y()); ++y) {
+                    const auto line = toPixels(QPointF(0, y)).y();
+                    p.drawLine(QPointF(0, line), QPointF(width(), line));
+                }
             }
-            for (int y = qCeil(bounds_.top()); y <= qFloor(bounds_.bottom()); ++y) {
-                const auto line = toPixels(QPointF(0, y)).y();
-                p.drawLine(QPointF(0, line), QPointF(width(), line));
-            }
+            p.setPen(blend(canvas, edge, 0.62));
+            p.drawRect(rect().adjusted(0, 0, -1, -1));
         }
         for (const auto &key : keys_) {
             p.save();
@@ -317,44 +342,60 @@ protected:
             if (const auto *key = lookup(grabbed_)) {
                 auto ghost = *key;
                 ghost.units.moveTopLeft(QPointF(candidate_.x / 4., candidate_.y / 4.));
-                p.setOpacity(0.88);
-                paintKey(p, ghost, true, true);
+                paintKey(p, ghost, true, true, true);
             }
         }
     }
 
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton) return;
-        for (auto it = keys_.crbegin(); it != keys_.crend(); ++it) {
-            if (!shape(*it).contains(event->position())) continue;
-            choose(it->id);
+        if (const auto *key = hit(event->position())) {
+            choose(key->id);
             if (editor_) {
-                grabbed_ = it->id;
+                grabbed_ = key->id;
                 press_ = event->position();
-                offset_ = press_ - toPixels(it->units.topLeft());
+                offset_ = press_ - toPixels(key->units.topLeft());
                 setFocus(Qt::MouseFocusReason);
             }
-            return;
+        } else if (editor_) {
+            panning_ = true;
+            press_ = event->position();
+            setCursor(Qt::ClosedHandCursor);
         }
     }
 
     void mouseMoveEvent(QMouseEvent *event) override {
-        if (!grabbed_ || !(event->buttons() & Qt::LeftButton)) return;
+        if (panning_) {
+            viewAdjusted_ = true;
+            translation_ += event->position() - press_;
+            press_ = event->position();
+            update();
+            return;
+        }
+        if (!grabbed_ || !(event->buttons() & Qt::LeftButton)) {
+            const auto *key = hit(event->position());
+            const int next = key ? key->id : 0;
+            if (hovered_ != next) { hovered_ = next; update(); }
+            return;
+        }
         if (!moving_ && (event->position() - press_).manhattanLength() < QApplication::startDragDistance())
             return;
         moving_ = true;
-        const auto at = pan ? pan(event->position()) : event->position();
-        candidate_ = snap(grabbed_, toUnits(at - offset_));
+        candidate_ = snap(grabbed_, toUnits(event->position() - offset_));
         setCursor(candidate_.valid ? Qt::ClosedHandCursor : Qt::ForbiddenCursor);
         update();
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override {
-        if (!grabbed_ || event->button() != Qt::LeftButton) return;
+        if (event->button() != Qt::LeftButton) return;
+        panning_ = false;
         const auto id = std::exchange(grabbed_, 0);
         const auto wasMoving = std::exchange(moving_, false);
         unsetCursor();
-        if (wasMoving && candidate_.valid) move(id, candidate_);
+        if (id && wasMoving && candidate_.valid) {
+            viewAdjusted_ = true;
+            move(id, candidate_);
+        }
         update();
     }
 
@@ -366,7 +407,7 @@ protected:
             : event->key() == Qt::Key_Down ? QPoint(0, 1) : QPoint();
         if (!editor_ || !key || delta.isNull()) { QWidget::keyPressEvent(event); return; }
         const auto point = snap(key->id, key->units.topLeft() + QPointF(delta));
-        if (point.valid) move(key->id, point);
+        if (point.valid) { viewAdjusted_ = true; move(key->id, point); }
         event->accept();
     }
 
@@ -388,11 +429,41 @@ private:
         const auto it = std::find_if(keys_.cbegin(), keys_.cend(), [id](const KeyCap &key) { return key.id == id; });
         return it != keys_.cend() ? &*it : nullptr;
     }
-    QPointF toPixels(QPointF u) const { return (u - bounds_.topLeft()) * step_ + QPointF(5, 5); }
-    QPointF toUnits(QPointF p) const { return (p - QPointF(5, 5)) / step_ + bounds_.topLeft(); }
+    const KeyCap *hit(QPointF point) const {
+        for (auto it = keys_.crbegin(); it != keys_.crend(); ++it)
+            if (shape(*it).contains(point)) return &*it;
+        return nullptr;
+    }
+    bool split(int width) const {
+        return !editor_ && width < qMax(605, fontMetrics().horizontalAdvance(tr("Backspace")) * 11);
+    }
+    void arrange() {
+        keys_ = original_;
+        if (split(width())) {
+            for (auto &key : keys_) {
+                if (key.units.x() >= 15.5) key.units.translate(-15.5, 6.25);
+            }
+        }
+        bounds_ = {};
+        for (const auto &key : keys_) bounds_ = bounds_.united(key.units);
+        if (bounds_.isEmpty()) bounds_ = {0, 0, 7, 3};
+        if (editor_) bounds_ = bounds_.adjusted(-0.8, -0.65, 0.8, 0.65);
+        fit();
+    }
+    void fit() {
+        const auto widthScale = qMax(1., width() - 10.) / bounds_.width();
+        const auto heightScale = qMax(1., height() - 10.) / bounds_.height();
+        step_ = qMin(qMin(widthScale, heightScale), editor_ ? 68. : 56.) * zoom_;
+        origin_ = QPointF(qMax(5., (width() - bounds_.width() * step_) / 2.),
+                          qMax(5., (height() - bounds_.height() * step_) / 2.));
+        update();
+    }
+    QPointF toPixels(QPointF u) const { return (u - bounds_.topLeft()) * step_ + origin_ + translation_; }
+    QPointF toUnits(QPointF p) const { return (p - origin_ - translation_) / step_ + bounds_.topLeft(); }
     QRectF area(const KeyCap &key) const {
         const auto box = QRectF(toPixels(key.units.topLeft()), key.units.size() * step_);
-        const double gap = editor_ ? qMin(spacing_ * step_, box.width() * 0.45) / 2. : 1.5;
+        const double gap = editor_ ? qMin(spacing_ * step_, box.width() * (0.45 + 0.55 * spacing_)) / 2.
+            : qMin(1.5, box.width() / 4.);
         const double vertical = editor_ ? spacing_ * step_ / 2. : 1.5;
         return box.adjusted(gap, vertical, -gap, -vertical);
     }
@@ -403,27 +474,81 @@ private:
         const QRectF box = area(key);
         QPainterPath path;
         const auto r = qMin(5., qMin(box.width(), box.height()) / 3.);
-        if (key.notched) {
-            QPainterPath upper, lower;
-            upper.addRoundedRect(QRectF(box.left(), box.top(), box.width(), box.height()/2 + r/2), r, r);
-            lower.addRoundedRect(QRectF(box.left() + notch(key), box.top() + box.height()/2 - r/2,
-                box.width() - notch(key), box.height()/2 + r/2), r, r);
-            return upper.united(lower);
+        if (!key.notched) {
+            path.addRoundedRect(box, r, r);
+            return path;
         }
-        path.addRoundedRect(box, r, r);
+        const auto margin = box.top() - toPixels(key.units.topLeft()).y();
+        const auto middle = box.top() + step_ - 2. * margin;
+        const auto left = box.left(), right = box.right(), top = box.top(), bottom = box.bottom();
+        const auto inside = left + notch(key);
+        const std::array<QPointF, 6> points{{{left, top}, {right, top}, {right, bottom},
+            {inside, bottom}, {inside, middle}, {left, middle}}};
+        for (size_t i = 0; i < points.size(); ++i) {
+            const auto point = points[i];
+            const auto prev = points[(i + points.size() - 1) % points.size()] - point;
+            const auto next = points[(i + 1) % points.size()] - point;
+            const auto radius = qMin(r, qMin(prev.manhattanLength(), next.manhattanLength()) / 2.);
+            const auto a = prev * (radius / qMax(0.01, prev.manhattanLength()));
+            const auto b = next * (radius / qMax(0.01, next.manhattanLength()));
+            if (i == 0) path.moveTo(point + a);
+            else path.lineTo(point + a);
+            path.cubicTo(point + a * 0.447715, point + b * 0.447715, point + b);
+        }
+        path.closeSubpath();
         return path;
     }
-    void paintKey(QPainter &p, const KeyCap &key, bool checked, bool current) const {
+
+    static QColor blend(const QColor &a, const QColor &b, double fraction) {
+        return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * fraction,
+            a.greenF() + (b.greenF() - a.greenF()) * fraction,
+            a.blueF() + (b.blueF() - a.blueF()) * fraction);
+    }
+    static double contrast(const QColor &a, const QColor &b) {
+        const auto luminance = [](const QColor &color) {
+            const auto linear = [](double x) { return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
+            return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
+        };
+        const auto first = luminance(a), second = luminance(b);
+        return (qMax(first, second) + 0.05) / (qMin(first, second) + 0.05);
+    }
+    static QColor readable(const QColor &background, std::initializer_list<QColor> colors, double target) {
+        for (const auto &color : colors)
+            if (contrast(color, background) >= target) return color;
+        return contrast(Qt::black, background) > contrast(Qt::white, background) ? Qt::black : Qt::white;
+    }
+    void paintKey(QPainter &p, const KeyCap &key, bool checked, bool current, bool ghost = false) const {
         const auto box = area(key);
         const auto outline = shape(key);
+        const auto theme = palette();
+        auto ink = theme.color(QPalette::ButtonText);
         if (editor_ || key.notched) {
-            p.setPen(palette().color(current ? QPalette::Highlight : QPalette::Mid));
-            p.setBrush(palette().brush(checked ? QPalette::Highlight : QPalette::Button));
+            const auto canvas = theme.color(editor_ ? QPalette::Base : QPalette::Window);
+            const bool hover = hovered_ == key.id;
+            const auto contrastInk = readable(canvas, {theme.color(QPalette::Text), ink}, 3.);
+            const auto accent = readable(canvas, {theme.color(QPalette::Highlight), contrastInk}, 3.);
+            auto fill = theme.color(QPalette::Button);
+            if (editor_) {
+                if (contrast(fill, canvas) < 1.18) fill = blend(canvas, contrastInk, 0.16);
+                if (current || ghost) fill = blend(canvas, accent, 0.32);
+                else if (hover) fill = blend(canvas, accent, 0.18);
+            } else if (checked) {
+                fill = theme.color(QPalette::Highlight);
+            }
+            const auto edge = current || ghost ? accent : contrastInk;
+            const auto boundary = contrast(edge, fill) >= 1.5 ? edge
+                : readable(fill, {contrastInk, theme.color(QPalette::Text)}, 3.);
+            p.setPen(QPen(boundary, ghost || current ? 2. : hover ? 1.6 : 1.2, ghost ? Qt::DashLine : Qt::SolidLine));
+            p.setBrush(fill);
             p.drawPath(outline);
+            ink = readable(fill, {theme.color(!editor_ && checked ? QPalette::HighlightedText : QPalette::ButtonText),
+                theme.color(QPalette::Text)}, 4.5);
         } else {
             QStyleOptionButton option;
             option.initFrom(this);
             option.rect = box.toAlignedRect();
+            option.state &= ~QStyle::State_MouseOver;
+            if (hovered_ == key.id) option.state |= QStyle::State_MouseOver;
             option.state |= checked ? QStyle::State_On | QStyle::State_Sunken : QStyle::State_Raised;
             style()->drawControl(QStyle::CE_PushButtonBevel, &option, &p, this);
         }
@@ -432,8 +557,7 @@ private:
         p.save();
         p.setClipPath(outline);
         p.setFont(label.font);
-        p.setPen(palette().color((editor_ || key.notched) && checked
-            ? QPalette::HighlightedText : QPalette::ButtonText));
+        p.setPen(ink);
         const QFontMetricsF metrics(label.font);
         double y = label.box.center().y() - label.lines.size() * metrics.height()/2;
         for (const auto &line : label.lines) {
@@ -454,7 +578,7 @@ private:
             ? QStringList{key.name.left(breakpoint), key.name.mid(breakpoint + 1)} : one;
         auto fitted = font();
         int size = qBound(6, QFontInfo(fitted).pixelSize(), 34);
-        for (; size >= 6; --size) {
+        for (; size >= 5; --size) {
             fitted.setPixelSize(size);
             const QFontMetricsF metrics(fitted);
             const auto fits = [&](const QStringList &candidate) {
@@ -467,62 +591,129 @@ private:
             if (fits(one)) return {fitted, one, labelBox, true};
             if (fits(two)) return {fitted, two, labelBox, true};
         }
-        return {fitted, one, labelBox, false};
+        // Very narrow custom caps can use a horizontal transform rather than eliding the label.
+        fitted.setPixelSize(5);
+        const QFontMetricsF metrics(fitted);
+        fitted.setStretch(qBound(1, qFloor(100. * labelBox.width() / qMax(1., metrics.horizontalAdvance(key.name) + 1.)), 100));
+        return {fitted, one, labelBox, labelBox.width() > 0 && labelBox.height() >= metrics.height()};
     }
 
-    QVector<KeyCap> keys_;
+    QVector<KeyCap> original_, keys_;
     QRectF bounds_{0, 0, 20, 6.5};
-    double step_ = 37.;
+    double step_ = 37., zoom_ = 1.;
     double spacing_ = 0.;
     const bool editor_;
-    int current_ = 0, grabbed_ = 0;
-    bool moving_ = false;
-    QPointF press_, offset_;
+    int current_ = 0, grabbed_ = 0, hovered_ = 0;
+    bool moving_ = false, panning_ = false, viewAdjusted_ = false;
+    QPointF press_, offset_, origin_, translation_;
     SnapPoint candidate_{};
 };
 
-class KeyboardScroll final : public QScrollArea {
+class ResponsivePage final : public QScrollArea {
 public:
-    explicit KeyboardScroll(KeyboardDiagram *diagram, bool editor) : diagram_(diagram), editor_(editor) {
-        setWidget(diagram);
-        setFrameShape(editor ? QFrame::StyledPanel : QFrame::NoFrame);
-        setVerticalScrollBarPolicy(editor ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
-        diagram_->metricsChanged = [this] { fit(); };
-        if (editor_) {
-            diagram_->pan = [this](QPointF point) {
-                const auto mouse = diagram_->mapTo(viewport(), point.toPoint());
-                const auto advance = [](QScrollBar *bar, int distance, int size) {
-                    const auto before = bar->value();
-                    if (distance < 22) bar->setValue(before - 16);
-                    else if (distance > size - 22) bar->setValue(before + 16);
-                    return bar->value() - before;
-                };
-                return point + QPointF(advance(horizontalScrollBar(), mouse.x(), viewport()->width()),
-                    advance(verticalScrollBar(), mouse.y(), viewport()->height()));
-            };
+    ResponsivePage() {
+        setWidgetResizable(true);
+        setFrameShape(QFrame::NoFrame);
+        auto *body = new QWidget;
+        layout_ = new QGridLayout(body);
+        layout_->setAlignment(Qt::AlignTop);
+        layout_->setColumnStretch(0, 1);
+        setWidget(body);
+    }
+
+    void addSection(QWidget *section, bool fullWidth = false) {
+        sections_.append({section, fullWidth});
+        columns_ = 0;
+        reflow();
+    }
+
+protected:
+    bool viewportEvent(QEvent *event) override {
+        if (event->type() == QEvent::Resize && layout_) reflow();
+        return QScrollArea::viewportEvent(event);
+    }
+
+private:
+    void reflow() {
+        int minimum = 320;
+        for (const auto &section : sections_) {
+            if (!section.fullWidth)
+                minimum = qMax(minimum, section.widget->minimumSizeHint().width());
+        }
+        const int columns = viewport()->width() >= minimum * 2 + 36 ? 2 : 1;
+        if (columns_ == columns) return;
+        columns_ = columns;
+        for (const auto &section : sections_) layout_->removeWidget(section.widget);
+        layout_->setColumnStretch(1, columns == 2 ? 1 : 0);
+        int row = 0, column = 0;
+        for (const auto &section : sections_) {
+            if (section.fullWidth) {
+                if (column) { ++row; column = 0; }
+                layout_->addWidget(section.widget, row++, 0, 1, columns, Qt::AlignTop);
+            } else {
+                layout_->addWidget(section.widget, row, column, Qt::AlignTop);
+                if (++column == columns) { ++row; column = 0; }
+            }
         }
     }
-    void fit() {
-        diagram_->fit(viewport()->width());
-        const auto bar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-        const auto full = diagram_->height() + bar + 2*frameWidth();
-        const auto height = editor_ ? qMin(full, 290) : full;
-        if (height != minimumHeight()) setFixedHeight(height);
+
+    struct Section { QWidget *widget; bool fullWidth; };
+    QVector<Section> sections_;
+    QGridLayout *layout_ = nullptr;
+    int columns_ = 0;
+};
+
+class CaptureButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+
+    void setCapturing(bool capturing) {
+        active_ = capturing;
+        setText(capturing ? tr("Stop") : tr("Start"));
+        update();
     }
+
 protected:
-    void resizeEvent(QResizeEvent *event) override {
-        QScrollArea::resizeEvent(event);
-        fit();
+    void paintEvent(QPaintEvent *) override {
+        QStyleOptionButton option;
+        initStyleOption(&option);
+        QStylePainter painter(this);
+        painter.drawControl(QStyle::CE_PushButtonBevel, option);
+
+        const auto contents = style()->subElementRect(QStyle::SE_PushButtonContents, &option, this);
+        QColor fill(active_ ? "#d3869b" : "#b8bb26");
+        QColor text("#282828");
+        if (!isEnabled()) {
+            fill = option.palette.color(QPalette::Disabled, QPalette::Button);
+            text = option.palette.color(QPalette::Disabled, QPalette::ButtonText);
+        } else if (isDown()) {
+            fill = fill.darker(110);
+        } else if (underMouse()) {
+            fill = fill.lighter(115);
+        }
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(contents, 3, 3);
+        option.palette.setColor(QPalette::ButtonText, text);
+        painter.drawControl(QStyle::CE_PushButtonLabel, option);
+        if (hasFocus()) {
+            QStyleOptionFocusRect focus;
+            focus.initFrom(this);
+            focus.rect = style()->subElementRect(QStyle::SE_PushButtonFocusRect, &option, this);
+            focus.backgroundColor = fill;
+            painter.drawPrimitive(QStyle::PE_FrameFocusRect, focus);
+        }
     }
+
 private:
-    KeyboardDiagram *diagram_;
-    bool editor_;
+    bool active_ = false;
 };
 
 class Settings final : public QWidget {
 public:
     explicit Settings(App *app) : app_(app) {
-        setWindowTitle(tr("InputEtch"));
+        setWindowTitle(tr("Input Etch"));
         const auto *primary = QGuiApplication::primaryScreen();
         const auto screen = primary ? primary->availableGeometry() : QRect(0, 0, 1060, 830);
         resize(qBound(260, screen.width()-24, 1060), qBound(220, screen.height()-42, 830));
@@ -532,9 +723,25 @@ public:
         status_ = new QLabel;
         status_->setWordWrap(true);
         status_->setTextFormat(Qt::PlainText);
-        start_ = new QPushButton(tr("Start capture"));
+        start_ = new CaptureButton(tr("Start"));
+        start_->setMinimumWidth(fontMetrics().horizontalAdvance(tr("Stop")) + 24);
         connect(start_, &QPushButton::clicked, this, [this] {
-            inputetch_toggle(app_, !snapshot_.value("capture_active").toBool());
+            const bool starting = !snapshot_.value("capture_active").toBool();
+            if (starting && config_.value("devices").toArray().isEmpty()) {
+                QMessageBox error(QMessageBox::Warning, tr("Cannot start"), tr(
+                    "No input devices selected. Select at least one keyboard or mouse in the Capture tab before starting."),
+                    QMessageBox::Close, this);
+                auto *go = error.addButton(tr("Go to Capture"), QMessageBox::ActionRole);
+                error.setDefaultButton(go);
+                error.exec();
+                if (error.clickedButton() == go) {
+                    tabs_->setCurrentIndex(0);
+                    devices_->setFocus();
+                }
+                return;
+            }
+            demo(0, false);
+            inputetch_toggle(app_, starting);
             pending();
         });
         header->addWidget(status_, 1);
@@ -545,7 +752,6 @@ public:
         warning_->setWordWrap(true);
         main->addWidget(warning_);
         preview_ = new Preview;
-        preview_->demo = [this](int id, bool down) { demo(id, down); };
         preview_->resized = [this] { pending(); };
         auto *previewToggle = new QToolButton;
         previewToggle->setText(tr("Live preview"));
@@ -562,30 +768,21 @@ public:
         previewToggle->setChecked(screen.height() >= 560);
         previewToggle->setArrowType(previewToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
         previewPanel->setVisible(previewToggle->isChecked());
-        main->addWidget(previewToggle, 0, Qt::AlignLeft);
+        header->insertWidget(1, previewToggle);
         main->addWidget(previewPanel);
-        auto *test = new FlowLayout;
-        test->addWidget(new QLabel(tr("Preview mouse")));
         const std::array<QString, 7> actions{tr("Left"), tr("Right"), tr("Middle"), tr("Scroll up"), tr("Scroll down"), tr("M4"), tr("M5")};
-        for (int i = 0; i < int(actions.size()); ++i) {
-            auto *button = new QPushButton(actions[i]);
-            connect(button, &QPushButton::pressed, this, [this, i] { demo(1000+i, true); });
-            connect(button, &QPushButton::released, this, [this, i] { demo(1000+i, false); });
-            test->addWidget(button);
-        }
-        previewLayout->addLayout(test);
-
         tabs_ = new QTabWidget;
         main->addWidget(tabs_, 1);
         captureTab();
         keyboardTab();
+        gridTab();
         appearanceTab(actions);
         outputsTab();
 
         auto *bottom = new QHBoxLayout;
         auto *reset = new QPushButton(tr("Reset preferences"));
         connect(reset, &QPushButton::clicked, this, [this] {
-            if (QMessageBox::question(this, tr("Reset preferences"), tr("Restore the default InputEtch settings?")) == QMessageBox::Yes)
+            if (QMessageBox::question(this, tr("Reset preferences"), tr("Restore the default Input Etch settings?")) == QMessageBox::Yes)
                 set("reset", QJsonValue());
         });
         bottom->addStretch();
@@ -599,12 +796,19 @@ public:
         Q_UNUSED(guard);
         refresh();
         watch();
+        qApp->installEventFilter(this);
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive) clearLocalInput();
+        });
+        connect(qApp, &QGuiApplication::focusWindowChanged, this, [this](QWindow *window) {
+            if (window != windowHandle()) clearLocalInput();
+        });
         pending();
     }
 
     ~Settings() override {
         timer_.stop();
-        preview_->demo = {};
+        qApp->removeEventFilter(this);
         preview_->resized = {};
         for (auto *child : findChildren<QObject *>())
             QObject::disconnect(child, nullptr, this, nullptr);
@@ -614,19 +818,48 @@ public:
         demo(17, true);
         demo(1000, true);
         QTimer::singleShot(80, this, [this] {demo(17, false); demo(1000, false); demo(1003, true);});
-        QTimer::singleShot(250, this, [this] {
-            tabs_->setCurrentIndex(1);
-            const auto *screen = windowHandle()->screen();
-            if (!diagram_->labelsFit() || (screen && screen->availableGeometry().size().expandedTo(size()) != screen->availableGeometry().size())) {
-                qWarning("UI smoke check failed: keyboard labels or settings window exceed their available space");
-                QApplication::exit(2);
-            }
-            qInfo() << "UI smoke" << size() << "scale" << devicePixelRatioF()
-                << "font" << QFontInfo(font()).family() << QFontInfo(font()).pointSizeF()
-                << "style" << style()->objectName();
-        });
-        QTimer::singleShot(350, this, [this] {tabs_->setCurrentIndex(2);});
-        QTimer::singleShot(450, this, [this] {tabs_->setCurrentIndex(3);});
+        for (int index = 0; index < tabs_->count(); ++index) {
+            QTimer::singleShot(180 + index * 140, this, [this, index] {
+                tabs_->setCurrentIndex(index);
+                if (index == 2) applySmokePalette(qEnvironmentVariable("INPUTETCH_SMOKE_PALETTE_CHANGE"));
+                QTimer::singleShot(30, this, [this, index] {
+                    auto *page = static_cast<ResponsivePage *>(tabs_->widget(index));
+                    const auto *screen = windowHandle()->screen();
+                    if (page->horizontalScrollBar()->maximum() > 0
+                        || (index == 1 && !diagram_->labelsFit())
+                        || (screen && (width() > screen->availableGeometry().width()
+                                    || height() > screen->availableGeometry().height()))) {
+                        qWarning() << "UI smoke check failed on" << tabs_->tabText(index)
+                            << "window" << size() << "viewport" << page->viewport()->size()
+                            << "horizontal overflow" << page->horizontalScrollBar()->maximum();
+                        QApplication::exit(2);
+                    }
+                    qInfo() << "UI smoke" << tabs_->tabText(index) << size() << "scale" << devicePixelRatioF()
+                        << "font" << QFontInfo(font()).family() << QFontInfo(font()).pointSizeF()
+                        << "style" << style()->objectName() << "canvas" << palette().base().color().name();
+                });
+            });
+        }
+    }
+    static void applySmokePalette(const QString &scheme) {
+        if (scheme.isEmpty()) return;
+        std::array<const char *, 6> colors;
+        if (scheme == "breeze-light")
+            colors = {"#eff0f1", "#fcfcfc", "#eff0f1", "#232629", "#3daee9", "#232629"};
+        else if (scheme == "breeze-dark")
+            colors = {"#2a2e32", "#1b1e20", "#31363b", "#eff0f1", "#3daee9", "#232629"};
+        else if (scheme == "gruvbox")
+            colors = {"#282828", "#282828", "#3c3836", "#ebdbb2", "#d79921", "#282828"};
+        else return;
+        QPalette palette;
+        palette.setColor(QPalette::Window, QColor(colors[0]));
+        palette.setColor(QPalette::Base, QColor(colors[1]));
+        palette.setColor(QPalette::Button, QColor(colors[2]));
+        for (const auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText})
+            palette.setColor(role, QColor(colors[3]));
+        palette.setColor(QPalette::Highlight, QColor(colors[4]));
+        palette.setColor(QPalette::HighlightedText, QColor(colors[5]));
+        QApplication::setPalette(palette);
     }
 protected:
     void showEvent(QShowEvent *event) override {
@@ -646,12 +879,85 @@ protected:
         )) pending();
         return QWidget::event(event);
     }
-    void hideEvent(QHideEvent *event) override { QWidget::hideEvent(event); pending(); }
+    void hideEvent(QHideEvent *event) override {
+        QWidget::hideEvent(event);
+        clearLocalInput();
+        pending();
+    }
+
+    void closeEvent(QCloseEvent *event) override {
+        if (!quitting_ && config_.value("close_to_tray").toBool()
+            && QSystemTrayIcon::isSystemTrayAvailable()) {
+            if (!tray_) makeTray();
+            tray_->show();
+            hide();
+            event->ignore();
+            return;
+        }
+        if (tray_) tray_->hide();
+        QWidget::closeEvent(event);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        // On native platforms QWindow receives each spontaneous event before QWidget dispatch.
+        // Listening there avoids counting the same event again as it propagates to parents.
+        if (watched != windowHandle()) return false;
+        const auto type = event->type();
+        if (type == QEvent::WindowDeactivate) clearLocalInput();
+        if (!event->spontaneous() || !isActiveWindow() || !isVisible()
+            || snapshot_.value("capture_active").toBool() || !preview_->isVisible())
+            return false;
+        if (type == QEvent::KeyPress || type == QEvent::KeyRelease) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (const auto id = physical(key); id && !key->isAutoRepeat())
+                localInput(id, type == QEvent::KeyPress);
+        } else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
+                   || type == QEvent::MouseButtonDblClick) {
+            const auto button = static_cast<QMouseEvent *>(event)->button();
+            const auto id = button == Qt::LeftButton ? 1000 : button == Qt::RightButton ? 1001
+                : button == Qt::MiddleButton ? 1002 : button == Qt::BackButton ? 1005
+                : button == Qt::ForwardButton ? 1006 : 0;
+            if (id) localInput(id, type != QEvent::MouseButtonRelease);
+        } else if (type == QEvent::Wheel) {
+            const auto *wheel = static_cast<QWheelEvent *>(event);
+            const auto delta = wheel->angleDelta().isNull() ? wheel->pixelDelta().y() : wheel->angleDelta().y();
+            if (delta) localInput(delta > 0 ? 1003 : 1004, true);
+        }
+        return false;
+    }
 
 private:
     using Sync = std::function<void(const QJsonValue &)>;
     void pending() { timer_.start(0); }
     void demo(int id, bool down) { inputetch_demo(app_, uint16_t(id), down); pending(); }
+    void localInput(int id, bool down) {
+        localInputSeen_ = true;
+        demo(id, down);
+    }
+    void clearLocalInput() {
+        if (std::exchange(localInputSeen_, false)) demo(0, false);
+    }
+
+    void makeTray() {
+        tray_ = new QSystemTrayIcon(QApplication::windowIcon(), this);
+        tray_->setToolTip(tr("Input Etch"));
+        auto *menu = new QMenu(this);
+        const auto restore = [this] {
+            showNormal();
+            raise();
+            activateWindow();
+        };
+        menu->addAction(tr("Open Input Etch"), this, restore);
+        menu->addAction(tr("Quit"), this, [this] {
+            quitting_ = true;
+            tray_->hide();
+            qApp->quit();
+        });
+        tray_->setContextMenu(menu);
+        connect(tray_, &QSystemTrayIcon::activated, this, [restore](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) restore();
+        });
+    }
 
     void set(const QString &key, const QJsonValue &value) {
         const auto bytes = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
@@ -691,16 +997,40 @@ private:
         }
     }
 
-    QFormLayout *tab(const QString &name) {
-        auto *area = new QScrollArea;
-        area->setWidgetResizable(true);
-        area->setFrameShape(QFrame::NoFrame);
-        auto *body = new QWidget;
+    ResponsivePage *tab(const QString &name) {
+        auto *page = new ResponsivePage;
+        tabs_->addTab(page, name);
+        return page;
+    }
+
+    static QFormLayout *formFor(QGroupBox *body) {
         auto *form = new QFormLayout(body);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        area->setWidget(body);
-        tabs_->addTab(area, name);
+        form->setFormAlignment(Qt::AlignTop | Qt::AlignLeft);
+        return form;
+    }
+
+    static QFormLayout *group(ResponsivePage *page, const QString &name, bool fullWidth = false) {
+        auto *body = new QGroupBox(name);
+        auto *form = formFor(body);
+        page->addSection(body, fullWidth);
+        return form;
+    }
+
+    static QVBoxLayout *column(ResponsivePage *page) {
+        auto *body = new QWidget;
+        auto *stack = new QVBoxLayout(body);
+        stack->setContentsMargins(0, 0, 0, 0);
+        stack->setAlignment(Qt::AlignTop);
+        page->addSection(body);
+        return stack;
+    }
+
+    static QFormLayout *group(QVBoxLayout *stack, const QString &name) {
+        auto *body = new QGroupBox(name);
+        auto *form = formFor(body);
+        stack->addWidget(body);
         return form;
     }
 
@@ -767,33 +1097,104 @@ private:
         if (color.isValid() && ok) color.setAlpha(alpha);
         return color;
     }
-    void color(QFormLayout *form, const QString &key, const QString &label) {
+    QLineEdit *colorControl(QFormLayout *form, const QString &label,
+        std::function<QString()> get, std::function<void(const QString &)> store) {
         auto *value = new QLineEdit;
         value->setAccessibleName(label);
-        value->setMaxLength(9);
+        value->setMaxLength(7);
+        value->setPlaceholderText(tr("rrggbb"));
+        value->setMinimumWidth(value->fontMetrics().horizontalAdvance("#000000") + 16);
         auto *pick = new QPushButton(tr("Choose…"));
-        pick->setAccessibleName(label);
+        pick->setAccessibleName(tr("Choose %1").arg(label));
         auto *row = new QHBoxLayout;
         row->addWidget(value, 1);
         row->addWidget(pick);
         form->addRow(label, row);
-        connect(value, &QLineEdit::editingFinished, this, [this, value, key] {set(key, value->text());});
-        connect(pick, &QPushButton::clicked, this, [this, value, key, label] {
-            QColorDialog dialog(rgba(value->text()), this);
+        connect(value, &QLineEdit::textEdited, this, [store](const QString &text) {
+            static const QRegularExpression hex(QStringLiteral("^#?([0-9a-fA-F]{6})$"));
+            const auto match = hex.match(text);
+            if (match.hasMatch()) store("#" + match.captured(1).toLower() + "FF");
+        });
+        connect(value, &QLineEdit::editingFinished, this, [value, get] {
+            value->setText(get().mid(1, 6));
+        });
+        connect(pick, &QPushButton::clicked, this, [this, get, store, label] {
+            const auto old = get();
+            QColorDialog dialog(rgba(old), this);
             dialog.setWindowTitle(label);
             dialog.setOption(QColorDialog::ShowAlphaChannel);
-            connect(&dialog, &QColorDialog::currentColorChanged, this, [this, key](const QColor &chosen) {
+            connect(&dialog, &QColorDialog::currentColorChanged, this, [store](const QColor &chosen) {
                 if (chosen.isValid())
-                    set(key, chosen.name(QColor::HexRgb) + QString("%1").arg(chosen.alpha(), 2, 16, QLatin1Char('0')));
+                    store(chosen.name(QColor::HexRgb) + QString("%1").arg(chosen.alpha(), 2, 16, QLatin1Char('0')));
             });
-            const auto old = value->text();
-            if (dialog.exec() != QDialog::Accepted) set(key, old);
+            if (dialog.exec() != QDialog::Accepted) store(old);
         });
-        fields_.insert(key, [value](const QJsonValue &v) {
-            const QSignalBlocker guard(value);
-            if (!value->hasFocus()) value->setText(v.toString());
+        return value;
+    }
+
+    static void syncColor(QLineEdit *field, const QString &color) {
+        if (!field->hasFocus()) field->setText(color.mid(1, 6));
+    }
+
+    void color(QFormLayout *form, const QString &key, const QString &label) {
+        auto *field = colorControl(form, label,
+            [this, key] {return config_.value(key).toString();},
+            [this, key](const QString &hex) {set(key, hex);});
+        fields_.insert(key, [field](const QJsonValue &v) {syncColor(field, v.toString());});
+    }
+
+    void activePalette(QVBoxLayout *stack) {
+        auto *form = group(stack, tr("Active fill mode"));
+        auto *mode = new QComboBox;
+        mode->setAccessibleName(tr("Active fill mode"));
+        mode->addItems({tr("Fixed"), tr("Randomized")});
+        form->addRow(mode);
+        connect(mode, &QComboBox::activated, this, [this](int i) {set("randomize_fill", i == 1);});
+        auto *palettePanel = new QWidget;
+        auto *paletteForm = new QFormLayout(palettePanel);
+        paletteForm->setContentsMargins(0, 0, 0, 0);
+        paletteForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        paletteForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        std::array<QLineEdit *, 5> entries{};
+        for (int i = 0; i < int(entries.size()); ++i) {
+            entries[i] = colorControl(paletteForm, tr("Color %1").arg(i + 1),
+                [this, i] {return config_.value("active_palette").toArray().at(i).toString();},
+                [this, i](const QString &hex) {
+                    auto colors = config_.value("active_palette").toArray();
+                    if (i < colors.size()) { colors.replace(i, hex); set("active_palette", colors); }
+                });
+        }
+        auto *buttons = new FlowLayout;
+        auto *add = new QPushButton(tr("Add color"));
+        auto *remove = new QPushButton(tr("Remove last color"));
+        buttons->addWidget(add);
+        buttons->addWidget(remove);
+        paletteForm->addRow(buttons);
+        form->addRow(palettePanel);
+        connect(add, &QPushButton::clicked, this, [this] {
+            auto colors = config_.value("active_palette").toArray();
+            if (colors.size() < 5) { colors.append(config_.value("active_fill")); set("active_palette", colors); }
+        });
+        connect(remove, &QPushButton::clicked, this, [this] {
+            auto colors = config_.value("active_palette").toArray();
+            if (colors.size() > 2) { colors.removeLast(); set("active_palette", colors); }
+        });
+        fields_.insert("randomize_fill", [mode, palettePanel](const QJsonValue &v) {
+            mode->setCurrentIndex(v.toBool() ? 1 : 0);
+            palettePanel->setVisible(v.toBool());
+        });
+        fields_.insert("active_palette", [entries, paletteForm, add, remove](const QJsonValue &v) {
+            const auto colors = v.toArray();
+            for (int i = 0; i < int(entries.size()); ++i) {
+                // Keep the label, entry and picker together when the row is hidden.
+                paletteForm->setRowVisible(i, i < colors.size());
+                if (i < colors.size()) syncColor(entries[i], colors.at(i).toString());
+            }
+            add->setEnabled(colors.size() < 5);
+            remove->setEnabled(colors.size() > 2);
         });
     }
+
     void rate(QFormLayout *form, const QString &key, const QString &label) {
         auto *mode = new QComboBox;
         mode->setAccessibleName(tr("%1 preset").arg(label));
@@ -827,14 +1228,16 @@ private:
     }
 
     void captureTab() {
-        auto *form = tab(tr("Capture"));
-        form->addRow(note(tr("Start opens the devices you select. Pause before entering passwords or other private information. InputEtch cannot identify secure fields. Only selected controls appear in the overlay or go to OBS.")));
+        auto *page = tab(tr("Capture"));
+        auto *form = group(page, tr("Input devices"));
+        form->addRow(note(tr("Start opens the devices you select. Pause before entering passwords or other private information. Input Etch cannot identify secure fields. Only selected controls appear in the overlay or go to OBS.")));
         session_ = note({});
         form->addRow(session_);
         devices_ = new QListWidget;
         devices_->setMinimumHeight(135);
         devices_->setAccessibleName(tr("Select input devices"));
-        form->addRow(tr("Input devices"), devices_);
+        devices_->setTextElideMode(Qt::ElideMiddle);
+        form->addRow(devices_);
         connect(devices_, &QListWidget::itemChanged, this, [this] {
             QJsonArray selected;
             for (int i = 0; i < devices_->count(); ++i) {
@@ -849,29 +1252,29 @@ private:
         auto *help = new QPushButton(tr("Device access help"));
         connect(help, &QPushButton::clicked, this, [this] {
             QMessageBox::information(this, tr("Device access"),
-                tr("InputEtch uses the read permissions of your session. The README explains how to grant and remove temporary read access for an individually selected device. Run InputEtch as your regular user."));
+                tr("Input Etch uses the read permissions of your session. The README explains how to grant and remove temporary read access for an individually selected device. Run Input Etch as your regular user."));
         });
         row->addWidget(refresh);
         row->addWidget(help);
         row->addStretch();
         form->addRow(row);
-        form->addRow(note(tr("Click the preview to try selected keyboard keys with capture paused. The mouse preview buttons work locally.")));
+        auto *settings = column(page);
+        form = group(settings, tr("Window"));
+        checkbox(form, "close_to_tray", tr("Close to system tray"));
+        form->addRow(note(tr("While stopped, the preview responds to keyboard and mouse input when this window has focus.")));
+        form = group(settings, tr("Mouse side buttons"));
         number(form, "side_back", tr("M4 evdev button code (0 for automatic)"), 0, 287);
         number(form, "side_forward", tr("M5 evdev button code (0 for automatic)"), 0, 287);
     }
 
     void keyboardTab() {
-        auto *form = tab(tr("Keyboard"));
+        auto *page = tab(tr("Keyboard"));
+        auto *form = group(page, tr("Physical keyboard"), true);
         checkbox(form, "keyboard", tr("Show keyboard"));
         choice(form, "key_layout", tr("Physical keyboard"), {tr("US ANSI"), tr("ISO")});
-        layoutMode_ = new QComboBox;
-        layoutMode_->addItems({tr("Compact"), tr("Physical positions"), tr("Custom grid")});
-        form->addRow(tr("Keycap arrangement"), layoutMode_);
-        connect(layoutMode_, &QComboBox::activated, this, [this](int i) {set("layout_mode", i);});
         diagram_ = new KeyboardDiagram;
         diagram_->choose = [this](int id) {selectKey(id); toggleKey(id);};
-        diagramScroll_ = new KeyboardScroll(diagram_, false);
-        form->addRow(diagramScroll_);
+        form->addRow(diagram_);
         auto *presets = new FlowLayout;
         auto button = [this, presets](const QString &text, std::function<QJsonArray()> items) {
             auto *control = new QPushButton(text);
@@ -889,6 +1292,7 @@ private:
         button(tr("Clear"), [] {return QJsonArray{};});
         form->addRow(presets);
 
+        form = group(page, tr("Key selection"));
         auto *search = new QLineEdit;
         search->setPlaceholderText(tr("Search by key name or evdev code"));
         form->addRow(tr("Find a key"), search);
@@ -903,6 +1307,7 @@ private:
             }
         });
         connect(keyList_, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {toggleKey(item->data(Qt::UserRole).toInt());});
+        form = group(page, tr("Selected key"));
         auto *identify = new Identification;
         identify->setReadOnly(true);
         identify->setPlaceholderText(tr("Focus here and press one key"));
@@ -943,7 +1348,7 @@ private:
         auto *width = new QHBoxLayout;
         width->addWidget(keyWidth_, 1);
         width->addWidget(widthReset_);
-        form->insertRow(3, tr("Width of current key"), width);
+        form->addRow(tr("Width of current key"), width);
         connect(keyWidth_, &QDoubleSpinBox::valueChanged, this, [this](double value) {
             const auto id = currentKey();
             if (!id) return;
@@ -961,10 +1366,24 @@ private:
             set("key_widths", widths);
         });
 
-        editorPanel_ = new QWidget;
-        auto *panel = new QVBoxLayout(editorPanel_);
-        panel->setContentsMargins(0, 0, 0, 0);
-        panel->addWidget(note(tr("Drag selected keys to the grid. Nearby keys snap at their edges. Empty space snaps in 1U steps.")));
+        form->addRow(note(tr("Key identification uses physical device codes.")));
+    }
+
+    void gridTab() {
+        auto *page = tab(tr("Custom Grid"));
+        auto *form = group(page, tr("Overlay layout"), true);
+        auto *modes = new FlowLayout;
+        auto *buttons = new QButtonGroup(this);
+        const QStringList labels{tr("Compact"), tr("Physical positions"), tr("Custom grid")};
+        for (int i = 0; i < labels.size(); ++i) {
+            auto *mode = new QRadioButton(labels[i]);
+            buttons->addButton(mode, i);
+            modes->addWidget(mode);
+        }
+        connect(buttons, &QButtonGroup::idClicked, this, [this](int id) {set("layout_mode", id);});
+        layoutModes_ = buttons;
+        form->addRow(modes);
+        form->addRow(note(tr("Drag keys to arrange them, or select one and use the arrow keys. Drag empty space to pan and scroll to zoom. Editing switches to Custom grid.")));
         editor_ = new KeyboardDiagram(true);
         editor_->choose = [this](int id) {selectKey(id);};
         editor_->snap = [this](int id, QPointF point) {
@@ -984,18 +1403,27 @@ private:
             }
             positions.insert(QString::number(id), QJsonObject{{"x",point.x},{"y",point.y}});
             set("key_positions", positions);
+            if (!config_.value("custom_layout").toBool()) set("layout_mode", 2);
         };
-        editorScroll_ = new KeyboardScroll(editor_, true);
-        panel->addWidget(editorScroll_);
+        form->addRow(editor_);
         auto *reset = new QPushButton(tr("Reset grid positions"));
-        connect(reset, &QPushButton::clicked, this, [this] {set("reset_layout", QJsonValue());});
-        panel->addWidget(reset, 0, Qt::AlignLeft);
-        form->insertRow(4, editorPanel_);
-        form->addRow(note(tr("The overlay uses physical device codes. Your compositor's key remaps and composed text may differ.")));
+        connect(reset, &QPushButton::clicked, this, [this] {
+            editor_->resetView();
+            set("reset_layout", QJsonValue());
+        });
+        auto *tools = new FlowLayout;
+        auto *fit = new QPushButton(tr("Fit grid"));
+        connect(fit, &QPushButton::clicked, editor_, &KeyboardDiagram::resetView);
+        tools->addWidget(fit);
+        tools->addWidget(reset);
+        form->addRow(tools);
     }
 
     void appearanceTab(const std::array<QString, 7> &actions) {
-        auto *form = tab(tr("Appearance"));
+        auto *page = tab(tr("Appearance"));
+        auto *geometryColumn = column(page);
+        auto *colorsColumn = column(page);
+        auto *form = group(geometryColumn, tr("Mouse and arrangement"));
         checkbox(form, "mouse", tr("Show mouse"));
         auto *mouseActions = new FlowLayout;
         for (int i = 0; i < int(actions.size()); ++i) {
@@ -1021,16 +1449,13 @@ private:
         number(form, "mouse_scale", tr("Mouse scale"), 25, 200, "%");
         number(form, "opacity", tr("Overlay opacity"), 0, 100, "%", true);
         number(form, "padding", tr("Padding"), 0, 64, " px");
-        number(form, "key_size", tr("Key size"), 24, 72, " px");
-        number(form, "key_spacing", tr("Key spacing"), 0, 24, " px");
-        number(form, "key_radius", tr("Key corner radius"), 0, 36, " px");
-        number(form, "outline", tr("Outline thickness"), 0, 12, " px");
-        number(form, "key_fade", tr("Keyboard fade"), 0, 2000, " ms", true);
-        number(form, "mouse_fade", tr("Mouse fade"), 0, 2000, " ms", true);
-        number(form, "scroll_hold", tr("Scroll pulse hold"), 0, 500, " ms", true);
-
+        auto *geometry = group(geometryColumn, tr("Keycaps and labels"));
+        number(geometry, "key_size", tr("Key size"), 24, 72, " px");
+        number(geometry, "key_spacing", tr("Key spacing"), 0, 24, " px");
+        number(geometry, "key_radius", tr("Key corner radius"), 0, 36, " px");
+        number(geometry, "outline", tr("Outline thickness"), 0, 12, " px");
         font_ = new QPushButton;
-        form->addRow(tr("Label font"), font_);
+        geometry->addRow(tr("Label font"), font_);
         connect(font_, &QPushButton::clicked, this, [this] {
             bool accepted = false;
             QFont old(config_.value("font_family").toString());
@@ -1041,20 +1466,26 @@ private:
                 set("font_style", picked.styleName());
             }
         });
-        number(form, "font_size", tr("Font size"), 8, 42, " px");
-        color(form, "inactive_fill", tr("Inactive key fill"));
-        color(form, "inactive_stroke", tr("Inactive key outline"));
-        color(form, "inactive_text", tr("Inactive key text"));
-        color(form, "active_fill", tr("Active key fill"));
-        color(form, "active_stroke", tr("Active key outline"));
-        color(form, "active_text", tr("Active key text"));
-        color(form, "mouse_base", tr("Mouse base"));
-        color(form, "mouse_active", tr("Active mouse region"));
-        color(form, "background", tr("Background"));
+        number(geometry, "font_size", tr("Font size"), 8, 42, " px");
+        auto *fills = group(colorsColumn, tr("Colors"));
+        color(fills, "inactive_fill", tr("Inactive fill"));
+        color(fills, "inactive_stroke", tr("Inactive outline"));
+        color(fills, "inactive_text", tr("Inactive key text"));
+        color(fills, "active_fill", tr("Active fill"));
+        color(fills, "active_stroke", tr("Active outline"));
+        color(fills, "active_text", tr("Active key text"));
+        color(fills, "background", tr("Overlay background"));
+        auto *motion = group(colorsColumn, tr("Animation"));
+        number(motion, "key_fade", tr("Keyboard fade"), 0, 2000, " ms", true);
+        number(motion, "mouse_fade", tr("Mouse fade"), 0, 2000, " ms", true);
+        number(motion, "scroll_hold", tr("Scroll pulse hold"), 0, 500, " ms", true);
+
+        activePalette(colorsColumn);
     }
 
     void outputsTab() {
-        auto *form = tab(tr("Outputs"));
+        auto *page = tab(tr("Outputs"));
+        auto *form = group(page, tr("Desktop overlay"));
         checkbox(form, "desktop", tr("Desktop overlay"));
         overlay_ = note({});
         form->addRow(overlay_);
@@ -1066,7 +1497,8 @@ private:
         number(form, "offset_x", tr("Horizontal offset"), 0, 4096, " px");
         number(form, "offset_y", tr("Vertical offset"), 0, 4096, " px");
 
-        checkbox(form, "obs", tr("OBS Browser Source"));
+        form = group(page, tr("OBS Browser Source"));
+        checkbox(form, "obs", tr("Enable OBS Browser Source"));
         obs_ = note({});
         form->addRow(obs_);
         number(form, "obs_port", tr("OBS port"), 1024, 65535);
@@ -1147,7 +1579,9 @@ private:
         for (auto it = fields_.cbegin(); it != fields_.cend(); ++it) it.value()(config_.value(it.key()));
         const bool capture = snapshot_.value("capture_active").toBool();
         status_->setText(snapshot_.value("capture_status").toString());
-        start_->setText(capture ? tr("Pause capture") : tr("Start capture"));
+        start_->setCapturing(capture);
+        if (capture != previous.value("capture_active").toBool()) clearLocalInput();
+        if (tray_ && !config_.value("close_to_tray").toBool()) tray_->hide();
         const auto session = snapshot_.value("session").toInt();
         start_->setEnabled(capture || (session != 2 && session != 3));
         session_->setText(session == 1 ? tr("Session lock and activity are monitored.") :
@@ -1229,7 +1663,6 @@ private:
                     if (key.value("position").isObject()) keys.append(keyCap(key, name));
                 }
                 diagram_->setKeys(std::move(keys));
-                diagramScroll_->fit();
                 const int current = keyList_->currentItem() ? keyList_->currentItem()->data(Qt::UserRole).toInt() : 0;
                 keyList_->clear();
                 for (const auto &value : catalog) {
@@ -1251,8 +1684,8 @@ private:
             const bool custom = config_.value("custom_layout").toBool();
             const auto positions = snapshot_.value("keyboard_layout");
             const auto labels = config_.value("labels").toObject();
-            if (custom && (positions != previous.value("keyboard_layout")
-                    || labels != previous.value("config").toObject().value("labels").toObject())) {
+            if (positions != previous.value("keyboard_layout")
+                || labels != previous.value("config").toObject().value("labels").toObject()) {
                 QVector<KeyCap> keys;
                 for (const auto &value : positions.toArray()) {
                     const auto key = value.toObject();
@@ -1260,13 +1693,10 @@ private:
                     keys.append(keyCap(key, labels.value(QString::number(id)).toString(keyNames_.value(id))));
                 }
                 editor_->setKeys(std::move(keys));
-                editorScroll_->fit();
             }
             const auto gap = config_.value("key_spacing").toDouble();
             editor_->setSpacingFraction(gap / qMax(1., gap + config_.value("key_size").toDouble()));
-            editorPanel_->setVisible(custom);
-            const QSignalBlocker modeGuard(layoutMode_);
-            layoutMode_->setCurrentIndex(custom ? 2 : config_.value("physical").toBool() ? 1 : 0);
+            layoutModes_->button(custom ? 2 : config_.value("physical").toBool() ? 1 : 0)->setChecked(true);
             syncLabel();
         }
     }
@@ -1278,15 +1708,15 @@ private:
     std::array<QSocketNotifier *, 3> notifiers_{};
     std::array<QCheckBox *, 7> mouseActions_{};
     uint64_t uiRevision_ = 0;
-    bool screenConnected_ = false;
+    bool screenConnected_ = false, quitting_ = false, localInputSeen_ = false;
+    QSystemTrayIcon *tray_{};
     QLabel *status_{}, *warning_{}, *session_{}, *overlay_{}, *obs_{}, *dimensions_{};
-    QPushButton *start_{}, *copy_{}, *font_{};
+    CaptureButton *start_{};
+    QPushButton *copy_{}, *font_{};
     QTabWidget *tabs_{};
     Preview *preview_{};
     KeyboardDiagram *diagram_{}, *editor_{};
-    KeyboardScroll *diagramScroll_{}, *editorScroll_{};
-    QWidget *editorPanel_{};
-    QComboBox *layoutMode_{};
+    QButtonGroup *layoutModes_{};
     QDoubleSpinBox *keyWidth_{};
     QPushButton *widthReset_{};
     QJsonArray catalog_;
@@ -1300,12 +1730,14 @@ private:
 extern "C" int inputetch_qt_run(int argc, char **argv) noexcept {
     try {
         QApplication qt(argc, argv);
-        QApplication::setApplicationName("InputEtch");
+        QApplication::setApplicationName("inputetch");
+        QApplication::setApplicationDisplayName("Input Etch");
         QApplication::setApplicationVersion(QStringLiteral(INPUTETCH_VERSION));
-        QApplication::setOrganizationName("InputEtch");
+        QApplication::setOrganizationName("Input Etch");
         QApplication::setDesktopFileName("io.github.alsiniz.InputEtch");
         const bool smoke = qt.arguments().contains("--smoke-test");
         if (smoke) {
+            Settings::applySmokePalette(qEnvironmentVariable("INPUTETCH_SMOKE_PALETTE"));
             const auto value = qEnvironmentVariable("INPUTETCH_SMOKE_FONT");
             const auto delimiter = value.lastIndexOf(',');
             bool parsed = false;
@@ -1321,8 +1753,12 @@ extern "C" int inputetch_qt_run(int argc, char **argv) noexcept {
                 }
             }
         }
-        const auto icon = qEnvironmentVariable("INPUTETCH_ICON");
-        if (!icon.isEmpty()) QApplication::setWindowIcon(QIcon(icon));
+        QIcon icon;
+        for (const int size : {22, 32, 48, 64, 128}) {
+            QImage image(size, size, QImage::Format_RGBA8888_Premultiplied);
+            if (inputetch_icon(image.bits(), uint32_t(size))) icon.addPixmap(QPixmap::fromImage(image));
+        }
+        QApplication::setWindowIcon(icon);
         std::unique_ptr<App, decltype(&inputetch_destroy)> app(inputetch_create(), &inputetch_destroy);
         if (!app) return 1;
         Settings settings(app.get());

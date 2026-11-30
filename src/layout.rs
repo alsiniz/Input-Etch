@@ -49,11 +49,7 @@ impl Key {
 
     fn rectangles(self) -> [Position; 2] {
         let Position { x, y, w, h } = self.position;
-        let notch = if self.notched {
-            0.25_f32.min(w / 3.)
-        } else {
-            0.
-        };
+        let notch = keys::enter_notch(self.id, self.notched, w);
         let first_h = if self.notched { 1. } else { h };
         [
             Position {
@@ -151,6 +147,17 @@ fn clear_overlap(mut key: Key, placed: &[Key]) -> Key {
     key
 }
 
+pub fn grid_keys(config: &Config) -> Vec<Key> {
+    if config.custom_layout || config.key_positions.is_empty() {
+        keys(config)
+    } else {
+        keys(&Config {
+            custom_layout: true,
+            ..config.clone()
+        })
+    }
+}
+
 pub fn positions(c: &Config) -> std::collections::BTreeMap<u16, GridPoint> {
     keys(c)
         .into_iter()
@@ -184,16 +191,24 @@ pub fn snap(layout: &[Key], id: u16, x: f32, y: f32) -> Option<GridPoint> {
         }
     };
     for other in layout.iter().filter(|other| other.id != id) {
-        let p = other.position;
-        for gap in 0..=4 {
-            let g = gap as f32;
-            for cy in [p.y, p.y + p.h - key.position.h] {
-                consider(p.x + p.w + g, cy);
-                consider(p.x - key.position.w - g, cy);
-            }
-            for cx in [p.x, p.x + p.w - key.position.w] {
-                consider(cx, p.y + p.h + g);
-                consider(cx, p.y - key.position.h - g);
+        for p in other.rectangles().into_iter().filter(|rect| rect.h > 0.) {
+            for own in key
+                .at(0., 0.)
+                .rectangles()
+                .into_iter()
+                .filter(|rect| rect.h > 0.)
+            {
+                for gap in 0..=4 {
+                    let g = gap as f32;
+                    for cy in [p.y - own.y, p.y + p.h - own.y - own.h] {
+                        consider(p.x + p.w + g - own.x, cy);
+                        consider(p.x - own.x - own.w - g, cy);
+                    }
+                    for cx in [p.x - own.x, p.x + p.w - own.x - own.w] {
+                        consider(cx, p.y + p.h + g - own.y);
+                        consider(cx, p.y - own.y - own.h - g);
+                    }
+                }
             }
         }
     }
@@ -253,6 +268,31 @@ mod tests {
             Some(GridPoint { x: 36, y: -12 })
         );
         assert_eq!(snap(&layout, 17, 0.55, 0.3), None);
+    }
+
+    #[test]
+    fn magnetic_snap_uses_the_stepped_enter_footprint() {
+        let c = Config {
+            selected: [17, 28].into(),
+            key_layout: 1,
+            custom_layout: true,
+            key_positions: [
+                (17, GridPoint { x: -12, y: 4 }),
+                (28, GridPoint { x: 0, y: 0 }),
+            ]
+            .into(),
+            ..Config::default()
+        };
+        let grid = keys(&c);
+        assert_eq!(
+            snap(&grid, 17, -0.74, 1.02),
+            Some(GridPoint { x: -3, y: 4 })
+        );
+        assert_eq!(
+            snap(&grid, 17, -0.98, 0.02),
+            Some(GridPoint { x: -4, y: 0 })
+        );
+        assert_eq!(snap(&grid, 17, -0.45, 0.55), None);
     }
 
     #[test]

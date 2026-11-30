@@ -19,6 +19,7 @@ enum Phase {
 struct Control {
     phase: Phase,
     press: u64,
+    fill: Option<[u8; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -28,6 +29,8 @@ pub struct Visual {
     pub wait_ms: u32,
     pub fade_ms: u32,
     pub flash: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[u8; 4]>,
 }
 
 #[derive(Default)]
@@ -67,20 +70,20 @@ impl State {
             }
             self.held.insert(key, id);
             self.revision += 1;
-            let count = self
-                .controls
-                .get(&id)
-                .map_or(1, |control| match control.phase {
-                    Phase::Held(count) => count + 1,
-                    Phase::Released { .. } => 1,
-                });
-            self.controls.insert(
-                id,
-                Control {
-                    phase: Phase::Held(count),
-                    press: self.revision,
-                },
-            );
+            if let Some(control) = self.controls.get_mut(&id)
+                && let Phase::Held(count) = &mut control.phase
+            {
+                *count += 1;
+            } else {
+                self.controls.insert(
+                    id,
+                    Control {
+                        phase: Phase::Held(1),
+                        press: self.revision,
+                        fill: activation_fill(config),
+                    },
+                );
+            }
         } else if let Some(id) = self.held.remove(&key) {
             self.release(id, now, config);
         }
@@ -115,9 +118,18 @@ impl State {
         let id = MOUSE_FIRST + if up { 3 } else { 4 };
         if allowed(config, id) {
             self.revision += 1;
+            let fill = match self.controls.get(&id) {
+                Some(Control {
+                    phase: Phase::Released { since, wait, fade },
+                    fill,
+                    ..
+                }) if now.saturating_duration_since(*since) < *wait + *fade => *fill,
+                _ => activation_fill(config),
+            };
             self.controls.insert(
                 id,
                 Control {
+                    fill,
                     phase: released(id, now, config.scroll_hold, config),
                     press: self.revision,
                 },
@@ -135,6 +147,7 @@ impl State {
                     wait_ms: 0,
                     fade_ms: 0,
                     flash: false,
+                    fill: control.fill,
                 };
                 if let Phase::Released { since, wait, fade } = control.phase {
                     let elapsed = now.saturating_duration_since(since);
@@ -171,6 +184,19 @@ impl State {
             }
         });
     }
+}
+
+fn activation_fill(config: &Config) -> Option<[u8; 4]> {
+    if !config.randomize_fill {
+        return None;
+    }
+    let mut bytes = [0_u8; 8];
+    getrandom::fill(&mut bytes).ok()?;
+    let index = (u64::from_ne_bytes(bytes) % config.active_palette.len() as u64) as usize;
+    let color = &config.active_palette[index];
+    Some(std::array::from_fn(|i| {
+        u8::from_str_radix(&color[1 + 2 * i..3 + 2 * i], 16).unwrap_or(255)
+    }))
 }
 
 pub fn millis_ceil(duration: Duration) -> u32 {
@@ -263,6 +289,38 @@ impl Presenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_colors_survive_repeat_overlap_and_wheel_transients() {
+        let now = Instant::now();
+        let mut config = Config {
+            randomize_fill: true,
+            active_palette: vec!["#123456FF".into(); 2],
+            ..Config::default()
+        };
+        let color_a = Some([0x12, 0x34, 0x56, 255]);
+        let color_b = Some([0x65, 0x43, 0x21, 128]);
+        let mut state = State::default();
+        state.button(0, 17, true, now, &config);
+        state.wheel(true, now, &config);
+        assert!(state.sample(now, 0).iter().all(|v| v.fill == color_a));
+        config.active_palette.fill("#65432180".into());
+        state.button(0, 17, true, now, &config);
+        state.button(1, 17, true, now, &config);
+        state.button(0, 17, false, now, &config);
+        state.wheel(true, now + Duration::from_millis(15), &config);
+        assert!(state.sample(now, 0).iter().all(|v| v.fill == color_a));
+        state.button(1, 17, false, now, &config);
+        assert_eq!(state.sample(now, 0)[0].fill, color_a);
+        let later = now + Duration::from_secs(1);
+        state.button(0, 17, true, later, &config);
+        state.wheel(true, later, &config);
+        assert!(state.sample(later, 0).iter().all(|v| v.fill == color_b));
+        state.clear();
+        config.randomize_fill = false;
+        state.button(0, 17, true, later, &config);
+        assert_eq!(state.sample(later, 0)[0].fill, None);
+    }
 
     #[test]
     fn held_aggregation_filtering_and_fade() {

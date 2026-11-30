@@ -36,7 +36,7 @@ def main():
                 while time.monotonic() < deadline:
                     try:
                         with urlopen(url, timeout=0.5) as response:
-                            assert b"InputEtch Overlay" in response.read()
+                            assert b"Input Etch Overlay" in response.read()
                             assert "default-src 'none'" in response.headers["Content-Security-Policy"]
                             break
                     except OSError:

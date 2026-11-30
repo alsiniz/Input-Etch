@@ -1,4 +1,4 @@
-InputEtch is licensed under GPL-3.0-only. The application source, build
+Input Etch is licensed under GPL-3.0-only. The application source, build
 instructions, and Cargo.lock are in the corresponding source archive.
 The original mouse graphics and icon use the same license. The included DejaVu
 Sans font has its own license reproduced in LICENSE-DejaVu.txt.

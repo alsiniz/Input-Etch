@@ -16,6 +16,7 @@ pub const MAX_DEVICES: usize = 24;
 pub struct Config {
     pub version: u8,
     pub desktop: bool,
+    pub close_to_tray: bool,
     pub obs: bool,
     pub desktop_fps: u16,
     pub obs_fps: u16,
@@ -56,8 +57,8 @@ pub struct Config {
     pub active_fill: String,
     pub active_stroke: String,
     pub active_text: String,
-    pub mouse_base: String,
-    pub mouse_active: String,
+    pub randomize_fill: bool,
+    pub active_palette: Vec<String>,
     pub background: String,
     pub monitor: String,
     pub anchor: u8,
@@ -70,6 +71,7 @@ impl Default for Config {
         Self {
             version: 1,
             desktop: true,
+            close_to_tray: false,
             obs: false,
             desktop_fps: 60,
             obs_fps: 60,
@@ -104,14 +106,14 @@ impl Default for Config {
             font_family: String::new(),
             font_style: "Regular".into(),
             font_size: 14,
-            inactive_fill: "#202534D9".into(),
-            inactive_stroke: "#A3AABDCC".into(),
-            inactive_text: "#F2F5FFFF".into(),
-            active_fill: "#B2E87EFF".into(),
-            active_stroke: "#E6FFCDFF".into(),
-            active_text: "#18251AFF".into(),
-            mouse_base: "#202534D9".into(),
-            mouse_active: "#B2E87EFF".into(),
+            inactive_fill: "#282828FF".into(),
+            inactive_stroke: "#ebdbb2FF".into(),
+            inactive_text: "#ebdbb2FF".into(),
+            active_fill: "#d3869bFF".into(),
+            active_stroke: "#282828FF".into(),
+            active_text: "#282828FF".into(),
+            randomize_fill: false,
+            active_palette: vec!["#d3869bFF".into(), "#b8bb26FF".into()],
             background: "#00000000".into(),
             monitor: String::new(),
             anchor: 3,
@@ -201,6 +203,9 @@ impl Config {
         {
             return Err("Invalid OBS access token");
         }
+        if !(2..=5).contains(&self.active_palette.len()) {
+            return Err("Use between two and five active palette colors");
+        }
         for color in [
             &self.inactive_fill,
             &self.inactive_stroke,
@@ -208,10 +213,11 @@ impl Config {
             &self.active_fill,
             &self.active_stroke,
             &self.active_text,
-            &self.mouse_base,
-            &self.mouse_active,
             &self.background,
-        ] {
+        ]
+        .into_iter()
+        .chain(&self.active_palette)
+        {
             if color.len() != 9
                 || !color.starts_with('#')
                 || !color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
@@ -236,7 +242,7 @@ impl Config {
 
     pub fn patch(&self, key: &str, value: serde_json::Value) -> Result<Self, String> {
         if matches!(key, "version" | "token") {
-            return Err("This setting is managed by InputEtch".into());
+            return Err("This setting is managed by Input Etch".into());
         }
         let mut data = serde_json::to_value(self).map_err(|e| e.to_string())?;
         let setting = data.get_mut(key).ok_or("Unknown setting")?;
@@ -272,12 +278,10 @@ pub fn load(path: &Path) -> Result<Config, String> {
 }
 
 fn parse(data: &[u8]) -> Result<Config, String> {
-    let mut value: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-    let prefs = value
-        .as_object_mut()
-        .ok_or("Settings must be a JSON object")?;
-    // Earlier builds let users choose between three mouse drawings.
-    prefs.remove("mouse_design");
+    let value: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    if !value.is_object() {
+        return Err("Settings must be a JSON object".into());
+    }
     let config: Config = serde_json::from_value(value).map_err(|e| e.to_string())?;
     config.validate()?;
     Ok(config)
@@ -319,14 +323,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_mouse_preferences_preserve_the_rest_of_the_profile() {
-        let config =
-            parse(br#"{"version":1,"mouse_design":2,"key_spacing":19,"physical":true}"#).unwrap();
-        assert_eq!(config.key_spacing, 19);
-        assert!(config.physical);
-        assert!(!config.custom_layout);
-        assert!(config.key_widths.is_empty());
-        assert!(config.key_positions.is_empty());
+    fn defaults_and_grid_validation() {
+        let config = Config::default();
+        assert_eq!(config.inactive_fill, "#282828FF");
+        assert_eq!(config.inactive_stroke, "#ebdbb2FF");
+        assert_eq!(config.inactive_text, "#ebdbb2FF");
+        assert_eq!(config.active_fill, "#d3869bFF");
+        assert_eq!(config.active_stroke, "#282828FF");
+        assert_eq!(config.active_text, "#282828FF");
+        assert!(!config.randomize_fill);
+        assert!(
+            config
+                .patch("active_palette", serde_json::json!(["#123456FF"]))
+                .is_err()
+        );
         assert!(
             config
                 .patch("key_widths", serde_json::json!({"57": 0}))

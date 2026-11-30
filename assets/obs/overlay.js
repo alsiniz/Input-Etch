@@ -11,11 +11,19 @@ let animation = 0;
 let socket;
 let retry = 250;
 
-function opacity(id, level) {
+function opacity(id, level, fill) {
     const pair = elements.get(id);
     if (!pair) return;
-    pair[0].setAttribute("opacity", String(1 - level));
-    pair[1].setAttribute("opacity", String(level));
+    if (level && pair.shape) {
+        const tint = fill ? fill.join(",") : "";
+        if (tint !== pair.tint) {
+            pair.shape.setAttribute("fill", fill ? `rgb(${fill.slice(0, 3).join(",")})` : pair.fill);
+            pair.shape.setAttribute("fill-opacity", fill ? String(fill[3] / 255) : pair.alpha);
+            pair.tint = tint;
+        }
+    }
+    pair.inactive.setAttribute("opacity", String(1 - level));
+    pair.active.setAttribute("opacity", String(level));
     if (level) active.add(id);
     else active.delete(id);
 }
@@ -37,7 +45,12 @@ function geometry(svg) {
     for (const element of root.querySelectorAll("g[id^=a]")) {
         const id = Number(element.id.slice(1));
         const inactive = root.querySelector("#i" + id);
-        if (inactive) elements.set(id, [inactive, element]);
+        if (!inactive) continue;
+        const shape = element.querySelector("[data-active-fill]");
+        elements.set(id, {
+            inactive, active: element, shape, tint: "",
+            fill: shape?.getAttribute("fill"), alpha: shape?.getAttribute("fill-opacity"),
+        });
     }
 }
 
@@ -65,7 +78,7 @@ function draw(time) {
             level *= Math.max(0, 1 - Math.max(0, elapsed - state.wait_ms) / state.fade_ms);
             animating ||= level > 0;
         }
-        opacity(state.id, level);
+        opacity(state.id, level, state.fill);
         pending.delete(state.id);
     }
     for (const id of pending) opacity(id, 0);

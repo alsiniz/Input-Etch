@@ -247,7 +247,7 @@ async fn client(mut socket: WebSocket, endpoint: Endpoint) {
             SEND_TIMEOUT,
             socket.send(Message::Close(Some(CloseFrame {
                 code: 1008,
-                reason: "Invalid InputEtch access token".into(),
+                reason: "Invalid Input Etch access token".into(),
             }))),
         )
         .await;
@@ -406,12 +406,17 @@ pub(crate) mod tests {
                 wait_ms: 0,
                 fade_ms: 0,
                 flash: false,
+                fill: Some([204, 36, 29, 255]),
             }],
         });
         let active = packet(&mut client).await;
         assert!(active.get("svg").is_none());
         assert_eq!(active["fps"], 144);
         assert_eq!(active["states"][0]["id"], 17);
+        assert_eq!(
+            active["states"][0]["fill"],
+            serde_json::json!([204, 36, 29, 255])
+        );
 
         server.publish(Frame {
             stamped: Some(Instant::now() - Duration::from_secs(5)),
@@ -425,6 +430,7 @@ pub(crate) mod tests {
                 wait_ms: 0,
                 fade_ms: 10,
                 flash: true,
+                fill: None,
             }],
         });
         assert_eq!(packet(&mut client).await["states"][0]["flash"], true);

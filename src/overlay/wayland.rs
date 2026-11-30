@@ -321,7 +321,7 @@ impl Wayland {
         .then_some(size)
     }
 
-    pub fn present(&mut self, pixmap: &Pixmap, safety: bool) -> Result<()> {
+    pub fn present(&mut self, pixmap: &Pixmap) -> Result<()> {
         let Some(surface) = &mut self.state.surface else {
             return Ok(());
         };
@@ -334,7 +334,7 @@ impl Wayland {
         let qh = self.queue.handle();
         let i = match free {
             Some(i) => i,
-            None if surface.slots.len() < 2 || safety => {
+            None if surface.slots.len() < 2 => {
                 if surface.slots.len() >= 2 {
                     surface.slots.remove(0);
                 }
