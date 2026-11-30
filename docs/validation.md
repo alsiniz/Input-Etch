@@ -26,7 +26,7 @@ cargo test --locked --release app::soak::synthetic_soak -- --ignored --nocapture
 
 ## Test build results
 
-Code revision `21a166f` produced the x86_64 AppImage in [CI](https://github.com/alsiniz/InputEtch/actions/runs/46267184458). Formatting, Clippy with warnings denied, 13 automated tests, RustSec advisories, dependency licenses, and the packaged startup smoke passed. The uploaded application, source archive, and Debian source manifest matched the published SHA-256 sums. [Download the test build](https://github.com/alsiniz/InputEtch/actions/runs/46267184458/artifacts/15311759134)
+Code revision `21a166f` produced the x86_64 AppImage in [CI](https://github.com/alsiniz/Input-Etch/actions/runs/46267184458). Formatting, Clippy with warnings denied, 13 automated tests, RustSec advisories, dependency licenses, and the packaged startup smoke passed. The uploaded application, source archive, and Debian source manifest matched the published SHA-256 sums. [Download the test build](https://github.com/alsiniz/Input-Etch/actions/runs/46267184458/artifacts/15311759134)
 
 | Environment | Observed behavior |
 | --- | --- |
@@ -78,3 +78,21 @@ The 0.2.0 UI matrix runs the Qt settings under Xvfb. It opens all settings tabs 
 | 1280 × 720 | 200% | DejaVu Sans 14 pt | Fusion | ISO |
 
 Run the matrix with `tests/ui_matrix.sh target/release/inputetch`. Rust tests also exercise the standard widths, a legacy preferences file, the ISO notch and physical layout, a 0.25U cap at large font and spacing settings, edge snapping, whole-unit gaps, and both SVG and native raster sizing.
+
+
+## Input Etch 0.3.0
+
+| Feedback | Change |
+| --- | --- |
+| FB-001–003 | Responsive groups, a dedicated Custom Grid tab, and contrast-aware canvas, key and drag colors derived from the Qt palette |
+| FB-004, FB-013 | Focused local preview while stopped, Start and Stop, a native no-device dialog, and desktop surface lifecycle tied to capture |
+| FB-005, FB-008–010 | Six-digit hex entry, a shared default palette, and optional per-activation random fills |
+| FB-006–007 | Refined Minimal mouse geometry and scale-independent stroke weight |
+| FB-011 | Persistent close-to-tray preference with Qt restore, Quit and no-host fallback |
+| FB-012 | Rounded ISO Enter with two-row geometry for collision and edge snapping |
+
+The display matrix covers all five tabs at 100–200% scaling on 720p, 900p, 1080p and 4K virtual screens. It uses Fusion and Windows Qt styles with three DejaVu font families, ANSI and ISO keyboards, representative Breeze Light, Breeze Dark and Gruvbox palette roles, and palette changes while the app is open.
+
+X11 checks exercised local key, mouse and wheel preview with focus transfer, the no-device dialog, live hex edits, and repeated hide, restore and Quit through an XEmbed tray host. A headless Sway session with a test StatusNotifierWatcher exercised registration, activation, the exported menu and Quit. Native Plasma on Bazzite, other desktop shells, physical evdev devices and the OBS application remain hands-on checks.
+
+Short synthetic X11 and Wayland runs exercised scene rebuilds, randomized activations, repeated stops and OBS reconnects. The X11 app process registered zero CPU ticks during the four-second idle samples after warm-up. These measurements cover the app process in a virtual desktop and exclude GPU and OBS overhead.

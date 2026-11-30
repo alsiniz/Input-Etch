@@ -761,9 +761,10 @@ public:
         auto *previewLayout = new QVBoxLayout(previewPanel);
         previewLayout->setContentsMargins(0, 0, 0, 0);
         previewLayout->addWidget(preview_);
-        connect(previewToggle, &QToolButton::toggled, this, [=](bool visible) {
+        connect(previewToggle, &QToolButton::toggled, this, [this, previewToggle, previewPanel](bool visible) {
             previewToggle->setArrowType(visible ? Qt::DownArrow : Qt::RightArrow);
             previewPanel->setVisible(visible);
+            if (!visible) clearLocalInput();
         });
         previewToggle->setChecked(screen.height() >= 560);
         previewToggle->setArrowType(previewToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
