@@ -22,17 +22,23 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: Build and package
+        id: package
         run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           cargo build --locked --release
           ./packaging/appimage.sh
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Verify bundled Qt startup and OBS page
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
         run: |
+          appimage="dist/Input-Etch-$VERSION-x86_64.AppImage"
           (cd dist && sha256sum -c SHA256SUMS)
-          python3 tests/appimage_smoke.py dist/Input-Etch-*-x86_64.AppImage
-          tests/ui_matrix.sh dist/Input-Etch-*-x86_64.AppImage
+          python3 tests/appimage_smoke.py "$appimage"
+          tests/ui_matrix.sh "$appimage"
       - uses: actions/upload-artifact@v4
         with:
-          name: Input-Etch-x86_64-test-build
+          name: Input-Etch-${{ steps.package.outputs.version }}-linux-x86_64
           path: dist/*
           if-no-files-found: error
   dependencies:
