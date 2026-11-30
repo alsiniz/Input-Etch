@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+<title id="title">Input Etch icon</title><desc id="desc">A stylized E keyboard keycap with a mouse pointer emerging from its lower-right corner.</desc>
+<g fill="none" stroke="#F0F4F5" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M103 48 V33 A15 15 0 0 0 88 18 H34 A15 15 0 0 0 19 33 V87 A15 15 0 0 0 34 102 H49"/>
+  <path d="M60 39 H41 V72 H52 M41 55 H55" stroke-width="6.5"/>
+</g>
+<path d="M65 51 L112 81 L91 86 L102 106 L91 112 L79 92 L65 108 Z" fill="#50DDC0" stroke="#50DDC0" stroke-width="3" stroke-linejoin="round"/>
+</svg>
