@@ -96,3 +96,16 @@ The display matrix covers all five tabs and the color and font dialogs at 100–
 X11 checks exercised local key, mouse and wheel preview with focus transfer, the no-device dialog, live hex edits, and repeated hide, restore and Quit through an XEmbed tray host. A headless Sway session with a test StatusNotifierWatcher exercised registration, activation, the exported menu and Quit. Native Plasma on Bazzite, other desktop shells, physical evdev devices and the OBS application remain hands-on checks.
 
 Short synthetic X11 and Wayland runs exercised scene rebuilds, randomized activations, repeated stops and OBS reconnects. The X11 app process registered zero CPU ticks during the four-second idle samples after warm-up. These measurements cover the app process in a virtual desktop and exclude GPU and OBS overhead.
+
+
+### Native input permission request (real desktop)
+
+On Bazzite/Plasma as an ordinary user with a Polkit agent and host acl tools:
+
+- Select one inaccessible keyboard and mouse; Start should switch to Capture without capturing. Verify the permissions button is enabled only while stopped and a selected device needs access.
+- Cancel the initial warning, then cancel the native authentication dialog. Neither action should start capture or grant additional permissions.
+- Approve a request. Inspect the selected nodes with getfacl -n; only a read-only named-user entry should be added. Verify unselected devices are unchanged and both OBS and desktop capture work after explicit Start.
+- Stop, revoke, and verify the added entry disappears. Existing unrelated entries and mask restrictions must be preserved. Repeat with a pre-existing restrictive mask or named-user entry; the app should refuse to change it.
+- Disconnect or replace a selected input device during authentication. The pinned inode must not be replaced by the newly assigned event node; a refreshed request is necessary.
+- Verify a missing Polkit agent, host tools, a denied grant, and a partial multi-device request produce useful status text. Verify the UI remains responsive and capture stays stopped.
+- Check GNOME, Cinnamon and XFCE with their native agents where available. GUI auth is not exercised by the headless AppImage matrix.

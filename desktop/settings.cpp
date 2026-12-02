@@ -2,6 +2,7 @@
 #include <QtDBus>
 #include <QtMath>
 #include <QDesktopServices>
+#include "permissions.h"
 #include <array>
 #include <cmath>
 #include <functional>
@@ -775,6 +776,17 @@ public:
                 }
                 return;
             }
+            if (starting) {
+                inputetch_event(app_, 1);
+                refresh();
+                if (!deniedDevices().isEmpty()) {
+                    tabs_->setCurrentIndex(0);
+                    permissionMessage_ = tr("Permission needed. Request access to the selected devices before starting.");
+                    permissionControls();
+                    requestPermissions_->setFocus();
+                    return;
+                }
+            }
             demo(0, false);
             inputetch_toggle(app_, starting);
             pending();
@@ -969,6 +981,10 @@ protected:
     }
 
     void closeEvent(QCloseEvent *event) override {
+        if (permissionBusy_) {
+            event->ignore();
+            return;
+        }
         if (!quitting_ && config_.value("close_to_tray").toBool()
             && QSystemTrayIcon::isSystemTrayAvailable()) {
             if (!tray_) makeTray();
@@ -1099,6 +1115,7 @@ private:
         };
         menu->addAction(tr("Open Input Etch"), this, restore);
         menu->addAction(tr("Quit"), this, [this] {
+            if (permissionBusy_) return;
             quitting_ = true;
             tray_->hide();
             qApp->quit();
@@ -1377,6 +1394,186 @@ private:
         });
     }
 
+    static QString hostTool(const QString &name) {
+        // Do not elevate any program from the AppImage, PATH or a writable directory.
+        for (const auto &dir : {QStringLiteral("/usr/bin/"), QStringLiteral("/bin/")}) {
+            const auto path = dir + name;
+            const QFileInfo info(path);
+            if (info.isFile() && info.isExecutable() && info.ownerId() == 0
+                && !(info.permissions() & (QFileDevice::WriteGroup | QFileDevice::WriteOther)))
+                return path;
+        }
+        return {};
+    }
+
+    QJsonArray deniedDevices() const {
+        QJsonArray denied;
+        const auto selected = config_.value("devices").toArray();
+        for (const auto &value : snapshot_.value("devices").toArray()) {
+            const auto device = value.toObject();
+            if (selected.contains(device.value("id")) && !device.value("readable").toBool())
+                denied.append(device);
+        }
+        return denied;
+    }
+
+    void permissionControls() {
+        const bool capture = snapshot_.value("capture_active").toBool();
+        const auto session = snapshot_.value("session").toInt();
+        const bool available = !permissionBusy_ && !capture && session != 2 && session != 3;
+        const auto count = deniedDevices().size();
+        requestPermissions_->setEnabled(available && count > 0);
+        revokePermissions_->setEnabled(available && !permissionGrants_.isEmpty());
+        devices_->setEnabled(!permissionBusy_);
+        start_->setEnabled(!permissionBusy_ && (capture || (session != 2 && session != 3)));
+        permissionStatus_->setText(!permissionMessage_.isEmpty() ? permissionMessage_
+            : count > 0 ? tr("%1 selected device(s) need permission.").arg(count)
+            : tr("No selected devices are waiting for permission."));
+    }
+
+    using PermissionResult = std::function<void(bool, QString)>;
+    void permissionCommand(const QString &program, const QStringList &args, bool privileged,
+                           PermissionResult result) {
+        auto *process = new QProcess(this);
+        auto env = QProcessEnvironment::systemEnvironment();
+        for (const auto &name : {"LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"})
+            env.remove(QString::fromLatin1(name));
+        env.insert("LC_ALL", "C");
+        process->setProcessEnvironment(env);
+        process->setStandardInputFile(QProcess::nullDevice());
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [process, result](int code, QProcess::ExitStatus status) {
+                const bool ok = code == 0 && status == QProcess::NormalExit;
+                const auto output = QString::fromLocal8Bit(ok ? process->readAllStandardOutput()
+                    : process->readAllStandardError()).trimmed().left(4096);
+                process->deleteLater();
+                result(ok, output);
+            });
+        connect(process, &QProcess::errorOccurred, this, [process, result](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            const auto message = process->errorString();
+            process->deleteLater();
+            result(false, message);
+        });
+        if (!privileged)
+            QTimer::singleShot(5000, process, [process] {
+                if (process->state() != QProcess::NotRunning) process->kill();
+            });
+        process->start(program, args);
+    }
+
+    void finishPermissions(const QString &message) {
+        permissionQueue_.clear();
+        permissionBusy_ = false;
+        permissionMessage_ = message;
+        inputetch_event(app_, 1);
+        refresh();
+        permissionControls();
+        pending();
+    }
+
+    void nextPermission() {
+        if (permissionQueue_.isEmpty()) {
+            finishPermissions(permissionRevoke_
+                ? tr("Revocation finished. Review device access before starting.")
+                : tr("Permission request finished. Review device access, then click Start."));
+            return;
+        }
+        const auto device = permissionQueue_.takeFirst();
+        if (!device->current()) {
+            finishPermissions(tr("A device was disconnected or replaced. Refresh and try again."));
+            return;
+        }
+        permissionMessage_ = tr("Checking access for %1…").arg(device->name);
+        permissionControls();
+        const auto uid = QString::number(::getuid());
+        permissionCommand(getfacl_, {"-a", "-c", "-n", "-E", "--", device->target()}, false,
+            [this, device, uid](bool ok, const QString &output) {
+                if (!ok || !device->current()) {
+                    finishPermissions(tr("Could not inspect %1. %2").arg(device->name, output.left(250)));
+                    return;
+                }
+                const auto acl = parsePermissionAcl(output);
+                const auto grant = permissionGrant(acl, uid);
+                if ((!permissionRevoke_ && grant.isEmpty())
+                    || (permissionRevoke_ && !permissionCanRevoke(acl, uid))) {
+                    finishPermissions(tr("Existing access rules for %1 cannot be safely changed here. Use device access help.").arg(device->name));
+                    return;
+                }
+                permissionMessage_ = tr("Waiting for administrator authentication for %1…").arg(device->name);
+                permissionControls();
+                const QStringList args{ "--disable-internal-agent", setfacl_, "--no-mask",
+                    permissionRevoke_ ? "--remove" : "--modify",
+                    permissionRevoke_ ? "u:" + uid : grant, "--", device->target() };
+                permissionCommand(pkexec_, args, true, [this, device](bool success, const QString &error) {
+                    if (!success) {
+                        finishPermissions(tr("Authentication cancelled, denied, or permission change failed for %1. %2")
+                            .arg(device->name, error.left(250)));
+                        return;
+                    }
+                    if (permissionRevoke_) permissionGrants_.removeAll(device);
+                    else permissionGrants_.append(device);
+                    if (!device->current()) {
+                        finishPermissions(tr("Device changed during authentication. Refresh device access."));
+                        return;
+                    }
+                    if (!permissionRevoke_ && ::access(QFile::encodeName(device->path).constData(), R_OK) != 0) {
+                        finishPermissions(tr("Read access to %1 is still blocked by host policy. You may revoke the ACL or use device access help.").arg(device->name));
+                        return;
+                    }
+                    nextPermission();
+                });
+            });
+    }
+
+    void changePermissions(bool revoke) {
+        if (permissionBusy_ || snapshot_.value("capture_active").toBool()) return;
+        inputetch_event(app_, 1);
+        refresh();
+        const auto session = snapshot_.value("session").toInt();
+        if (session == 2 || session == 3) return;
+        if (::getuid() == 0) {
+            finishPermissions(tr("Run Input Etch as your regular desktop user, not root."));
+            return;
+        }
+        pkexec_ = hostTool("pkexec");
+        getfacl_ = hostTool("getfacl");
+        setfacl_ = hostTool("setfacl");
+        if (pkexec_.isEmpty() || getfacl_.isEmpty() || setfacl_.isEmpty()) {
+            finishPermissions(tr("Host Polkit or ACL tools are missing. Install pkexec and the acl package or use device access help."));
+            return;
+        }
+        QList<std::shared_ptr<PermissionDevice>> targets;
+        if (revoke) {
+            // Disconnected devices must never be replaced by their newly assigned eventN.
+            for (const auto &device : std::as_const(permissionGrants_))
+                if (device->current()) targets.append(device);
+            permissionGrants_ = targets;
+        } else {
+            for (const auto &value : deniedDevices()) {
+                const auto device = PermissionDevice::pin(value.toObject());
+                if (!device) {
+                    finishPermissions(tr("Could not verify a selected input device. Refresh and try again."));
+                    return;
+                }
+                targets.append(device);
+            }
+        }
+        if (targets.isEmpty()) {
+            finishPermissions(tr("No connected devices require this permission change."));
+            return;
+        }
+        const auto question = revoke
+            ? tr("Remove the read ACL entries added by Input Etch during this run? Other existing access may remain.")
+            : tr("Grant your account read access to %1 selected input device(s)? Other applications running as your account could also read their events. Access may remain until revoked, disconnected or rebooted. Administrator authentication is required.").arg(targets.size());
+        if (QMessageBox::question(this, tr("Input device permissions"), question) != QMessageBox::Yes) return;
+        permissionQueue_ = targets;
+        permissionRevoke_ = revoke;
+        permissionBusy_ = true;
+        permissionControls();
+        nextPermission();
+    }
+
     void captureTab() {
         auto *page = tab(tr("Capture"));
         auto *form = group(page, tr("Input devices"));
@@ -1402,12 +1599,23 @@ private:
         auto *help = new QPushButton(tr("Device access help"));
         connect(help, &QPushButton::clicked, this, [this] {
             QMessageBox::information(this, tr("Device access"),
-                tr("Input Etch uses the read permissions of your session. The README explains how to grant and remove temporary read access for an individually selected device. Run Input Etch as your regular user."));
+                tr("Select your devices and use Request permissions while capture is stopped. Polkit requests administrator authentication. If host policy blocks this, the README explains manual grants and revocation. Run Input Etch as your regular user."));
         });
         row->addWidget(refresh);
         row->addWidget(help);
         row->addStretch();
         form->addRow(row);
+        form = group(page, tr("Input capture permissions"));
+        permissionStatus_ = note({});
+        permissionStatus_->setTextFormat(Qt::PlainText);
+        form->addRow(permissionStatus_);
+        requestPermissions_ = new QPushButton(QIcon::fromTheme("dialog-password"), tr("Request permissions"));
+        revokePermissions_ = new QPushButton(tr("Revoke permissions"));
+        connect(requestPermissions_, &QPushButton::clicked, this, [this] { changePermissions(false); });
+        connect(revokePermissions_, &QPushButton::clicked, this, [this] { changePermissions(true); });
+        form->addRow(requestPermissions_);
+        form->addRow(revokePermissions_);
+        form->addRow(note(tr("Read access applies to your account, not just Input Etch. Revoke grants before quitting if you no longer need them.")));
         auto *settings = column(page);
         form = group(settings, tr("Window"));
         checkbox(form, "close_to_tray", tr("Close to system tray"));
@@ -1797,6 +2005,7 @@ private:
             }
         }
 
+        permissionControls();
         {
             const QSignalBlocker guard(keyList_);
             const auto catalog = snapshot_.value("keyboard_catalog").toArray();
@@ -1855,6 +2064,11 @@ private:
     App *app_;
     QTimer timer_;
     QJsonObject snapshot_, config_;
+    bool permissionBusy_ = false, permissionRevoke_ = false;
+    QString permissionMessage_, pkexec_, getfacl_, setfacl_;
+    QList<std::shared_ptr<PermissionDevice>> permissionQueue_, permissionGrants_;
+    QLabel *permissionStatus_{};
+    QPushButton *requestPermissions_{}, *revokePermissions_{};
     QHash<QString, Sync> fields_;
     std::array<QSocketNotifier *, 3> notifiers_{};
     std::array<QCheckBox *, 7> mouseActions_{};

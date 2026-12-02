@@ -2,6 +2,7 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=desktop/settings.cpp");
+    println!("cargo:rerun-if-changed=desktop/permissions.h");
     let mut cpp = cc::Build::new();
     for module in ["Qt6Widgets", "Qt6DBus"] {
         let qt = pkg_config::probe_library(module)

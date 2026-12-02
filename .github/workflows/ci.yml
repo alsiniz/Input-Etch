@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check formatting, lint and unit tests
         run: |
+          g++ -std=c++17 -fPIC tests/permission_acl.cpp $(pkg-config --cflags --libs Qt6Core) -o /tmp/inputetch-permission-tests
+          /tmp/inputetch-permission-tests
           cargo fmt --all --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
