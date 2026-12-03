@@ -10,4 +10,11 @@
   </description>
   <launchable type="desktop-id">io.github.alsiniz.InputEtch.desktop</launchable>
   <url type="homepage">https://github.com/alsiniz/Input-Etch</url>
+  <releases>
+    <release version="1.2.0" date="2026-12-02">
+      <description>
+        <p>Request read-only access to selected input devices using native Polkit authentication. Revoke grants made in the current application session.</p>
+      </description>
+    </release>
+  </releases>
 </component>

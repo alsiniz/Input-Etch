@@ -1,14 +1,16 @@
 # Input Etch
 A lightweight, vector-based keyboard and mouse input visualizer for Linux, built with Rust and Qt. Features customizable desktop overlays, seamless OBS Browser Source integration, scalable graphics, custom palettes, fonts, input filtering and configurable animations. Licensed under GPLv3.
 
+See the [changelog](CHANGELOG.md) for release changes.
+
 ## Try Input Etch
 
 Run the x86_64 AppImage as your regular desktop user. If the host cannot mount AppImages with FUSE, use the extraction mode.
 
 ```sh
-chmod +x Input-Etch-0.3.0-x86_64.AppImage
-./Input-Etch-0.3.0-x86_64.AppImage
-APPIMAGE_EXTRACT_AND_RUN=1 ./Input-Etch-0.3.0-x86_64.AppImage
+chmod +x Input-Etch-1.2.0-x86_64.AppImage
+./Input-Etch-1.2.0-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./Input-Etch-1.2.0-x86_64.AppImage
 ```
 
 1. Open **Capture** and select your keyboard and mouse. The preview works with capture paused. Click the preview and press a selected key, or use the mouse preview buttons.
@@ -42,7 +44,11 @@ The OBS URL works on the same machine as Input Etch. Its fragment is an access t
 
 The AppImage uses the current user's read permissions on the selected Linux event devices. On **Capture**, **permission needed** indicates the session cannot currently read that device. Opening an event device grants visibility into events from that device to the account, and to other processes running as that account. Input Etch excludes unselected controls from presentation and keeps no keystroke history.
 
-On hosts with POSIX ACLs, a system administrator can temporarily grant the signed-in user read access to an individual device. Match the device in the Capture tab to its stable path and verify the resolved event node before changing it. For example, select the appropriate existing path from `/dev/input/by-id/` or `/dev/input/by-path/`.
+While capture is stopped, select your devices and click **Request permissions** in **Capture → Input capture permissions**. Confirm the account-wide read-access warning, then authenticate in the desktop's Polkit dialog. Input Etch invokes only the host's root-owned `pkexec` and `setfacl` tools; it never runs the AppImage as root. The host also needs `getfacl` (normally supplied by the `acl` package) and an active Polkit authentication agent. Each selected inaccessible device may require a separate prompt. The app refreshes the device list after the request; click Start explicitly to begin capture.
+
+**Revoke permissions** removes read entries added in this app run, while capture is stopped. Revoke before quitting if access is no longer needed: ACLs are account-wide and may survive app exit, and the app does not persist a grant ledger between launches. Unplugging or rebooting commonly resets the device ACL. Existing named-user entries or restrictive existing ACL masks are not overwritten. A revocation preserves the existing ACL mask, including a harmless mask created during an initial grant. Mandatory access controls or a missing authentication agent can still prevent access.
+
+If GUI authorization is unavailable, on hosts with POSIX ACLs a system administrator can temporarily grant the signed-in user read access to an individual device. Match the device in the Capture tab to its stable path and verify the resolved event node before changing it. For example, select the appropriate existing path from `/dev/input/by-id/` or `/dev/input/by-path/`.
 
 ```sh
 device=$(realpath /dev/input/by-id/YOUR-SELECTED-DEVICE-event-kbd)

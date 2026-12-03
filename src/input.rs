@@ -29,9 +29,7 @@ pub struct InputDevice {
     keyboard: bool,
     mouse: bool,
     readable: bool,
-    #[serde(skip)]
     path: PathBuf,
-    #[serde(skip)]
     devnum: u64,
 }
 
